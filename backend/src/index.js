@@ -114,7 +114,7 @@ async function handleMessage(env, msg) {
   }
   if (command === "/connect") {
     const code = (args[0] || "").toUpperCase();
-    if (!/^[A-F0-9]{12}$/.test(code)) return reply(env, chatId, "Usage: /connect CODE\nGenerate a fresh code in the TV Access app.");
+    if (!/^\\d{6}$/.test(code)) return reply(env, chatId, "Usage: /connect CODE\nGenerate a fresh code in the TV Access app.");
     const codeHash = await sha(code);
     const pending = await env.DB.prepare("SELECT * FROM pairing_codes WHERE code_hash = ? AND consumed = 0 AND expires_at > ?")
       .bind(codeHash, now()).first();
@@ -208,7 +208,7 @@ async function route(request, env) {
   }
   if (request.method === "POST" && url.pathname === "/device/pair/start") {
     const body = await request.json().catch(() => ({}));
-    const code = randomHex(6).toUpperCase();
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
     const deviceId = randomHex(6).toUpperCase();
     const deviceToken = randomHex(32);
     await env.DB.prepare("INSERT INTO pairing_codes (code_hash, device_id, token_hash, device_name, expires_at) VALUES (?, ?, ?, ?, ?)")
