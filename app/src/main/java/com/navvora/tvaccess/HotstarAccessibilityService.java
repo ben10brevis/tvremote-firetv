@@ -10,12 +10,14 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -151,17 +153,13 @@ public class HotstarAccessibilityService extends AccessibilityService {
                     if ("SERIAL".equals(action)) {
                         startSerial(arg);
                     } else if ("HOME".equals(action)) {
-                        cancelPendingNavigation();
-                        performGlobalAction(GLOBAL_ACTION_HOME);
+                        handleHomeCommand();
                     } else if ("PAUSE".equals(action)) {
-                        clickAny(new String[]{"Pause", "pause"});
+                        handlePauseCommand();
                     } else if ("RESUME".equals(action)) {
-                        if (!clickById(getRootInActiveWindow(), id("primary_action"))) {
-                            clickAny(new String[]{"Resume", "Play", "Continue watching", "Watch now"});
-                        }
+                        handleResumeCommand();
                     } else if ("STOP".equals(action)) {
-                        cancelPendingNavigation();
-                        clickAny(new String[]{"Stop", "Close"});
+                        handleStopCommand();
                     }
                 } catch (RuntimeException e) {
                     lastError = "Command " + action + " failed: " + e.getMessage();
@@ -181,6 +179,63 @@ public class HotstarAccessibilityService extends AccessibilityService {
         } catch (IllegalArgumentException ignored) {
         }
         receiver = null;
+    }
+
+    private void handleHomeCommand() {
+        cancelPendingNavigation();
+        boolean ok = performGlobalAction(GLOBAL_ACTION_HOME);
+        Log.i(TAG, "HOME command: performGlobalAction(HOME)=" + ok);
+        if (!ok) {
+            Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+            homeIntent.addCategory(Intent.CATEGORY_HOME);
+            homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(homeIntent);
+        }
+    }
+
+    private void handlePauseCommand() {
+        boolean mediaSent = dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);
+        if (!mediaSent) {
+            clickAny(new String[]{"Pause", "pause"});
+        }
+    }
+
+    private void handleResumeCommand() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root != null && clickById(root, id("primary_action"))) {
+            return;
+        }
+        if (dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)) {
+            return;
+        }
+        clickAny(new String[]{"Resume", "Play", "Continue watching", "Watch now"});
+    }
+
+    private void handleStopCommand() {
+        cancelPendingNavigation();
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP);
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root != null && targetPackage.equals(String.valueOf(root.getPackageName()))
+                && (findNodeById(root, id("fragment_player")) != null
+                || findNodeById(root, id("player_view")) != null)) {
+            boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
+            Log.i(TAG, "STOP command: exited player via GLOBAL_ACTION_BACK=" + backed);
+            return;
+        }
+        clickAny(new String[]{"Stop", "Close"});
+    }
+
+    private boolean dispatchMediaKey(int keyCode) {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            Log.w(TAG, "AudioManager unavailable for keyCode=" + keyCode);
+            return false;
+        }
+        long now = SystemClock.uptimeMillis();
+        am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
+        am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
+        Log.i(TAG, "Dispatched media key=" + keyCode);
+        return true;
     }
 
     private void cancelPendingNavigation() {

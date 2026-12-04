@@ -86,4 +86,23 @@ public class TvAccessTest {
         assertFalse(HotstarAccessibilityService.textMatches("", "J", true));
         assertFalse(HotstarAccessibilityService.textMatches(null, "J", true));
     }
+
+    @Test
+    public void chatAllowlistSupportsSingleAndMultipleChatIds() {
+        assertTrue(AppConfig.isChatAllowed("123456789", "123456789"));
+        assertTrue(AppConfig.isChatAllowed("123456789, 987654321", "987654321"));
+        assertTrue(AppConfig.isChatAllowed("123456789;987654321", "123456789"));
+        assertFalse(AppConfig.isChatAllowed("123456789,987654321", "12345"));
+        assertFalse(AppConfig.isChatAllowed("", "123456789"));
+        assertFalse(AppConfig.isChatAllowed("123456789", ""));
+    }
+
+    @Test
+    public void parseCommandsStripsBotUsernameMentions() {
+        assertEquals("PAUSE", TelegramService.parseCommand("/pause@tvaccess_bot").action);
+        assertEquals("RESUME", TelegramService.parseCommand("/resume@tvaccess_bot").action);
+        TelegramService.ParsedCommand serial = TelegramService.parseCommand("/serial@tvaccess_bot Karthika Deepam");
+        assertEquals("SERIAL", serial.action);
+        assertEquals("Karthika Deepam", serial.arg);
+    }
 }

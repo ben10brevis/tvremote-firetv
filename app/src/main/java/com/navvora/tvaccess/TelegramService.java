@@ -47,7 +47,7 @@ public class TelegramService extends Service {
     }
 
     static ParsedCommand parseCommand(String rawCmd) {
-        String cmd = rawCmd == null ? "" : rawCmd.trim();
+        String cmd = stripBotMention(rawCmd);
         String lower = cmd.toLowerCase();
         if (lower.equals("/start") || lower.equals("/help")) {
             return new ParsedCommand(
@@ -78,6 +78,27 @@ public class TelegramService extends Service {
             return new ParsedCommand("STATUS", "", null);
         }
         return new ParsedCommand("", "", "Unknown command. Send /help.");
+    }
+
+    private static String stripBotMention(String rawCmd) {
+        String trimmed = rawCmd == null ? "" : rawCmd.trim();
+        if (!trimmed.startsWith("/")) {
+            return trimmed;
+        }
+        int spaceIdx = -1;
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (Character.isWhitespace(trimmed.charAt(i))) {
+                spaceIdx = i;
+                break;
+            }
+        }
+        String firstToken = spaceIdx >= 0 ? trimmed.substring(0, spaceIdx) : trimmed;
+        int atIdx = firstToken.indexOf('@');
+        if (atIdx <= 0) {
+            return trimmed;
+        }
+        String baseCmd = firstToken.substring(0, atIdx);
+        return spaceIdx >= 0 ? baseCmd + trimmed.substring(spaceIdx) : baseCmd;
     }
 
     static String formatStatusMessage(
@@ -161,7 +182,7 @@ public class TelegramService extends Service {
                         continue;
                     }
                     JSONObject from = msg.optJSONObject("chat");
-                    if (from == null || !allowed.equals(from.optString("id"))) {
+                    if (from == null || !AppConfig.isChatAllowed(allowed, from.optString("id"))) {
                         continue;
                     }
                     String text = msg.optString("text", "").trim();

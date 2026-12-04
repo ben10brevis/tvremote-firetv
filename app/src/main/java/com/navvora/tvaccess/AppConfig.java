@@ -58,6 +58,25 @@ final class AppConfig {
         return !getBotToken(context).isEmpty() && !getChatId(context).isEmpty();
     }
 
+    /**
+     * Checks whether incomingChatId matches any allowed chat ID in a single or comma/whitespace-separated allowlist.
+     */
+    static boolean isChatAllowed(String allowedChatIds, String incomingChatId) {
+        if (allowedChatIds == null || incomingChatId == null) {
+            return false;
+        }
+        String candidate = incomingChatId.trim();
+        if (candidate.isEmpty()) {
+            return false;
+        }
+        for (String entry : allowedChatIds.split("[,;\\s]+")) {
+            if (!entry.isEmpty() && entry.equals(candidate)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static void save(Context context, String tokenInput, String chatInput, String pkgInput) {
         SharedPreferences.Editor editor = prefs(context).edit();
         String token = tokenInput == null ? "" : tokenInput.trim();

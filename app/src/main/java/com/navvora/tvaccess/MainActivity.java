@@ -57,8 +57,8 @@ public class MainActivity extends Activity {
         root.addView(token);
 
         chat = field(AppConfig.hasBuildChatId()
-                ? "Telegram numeric chat ID (preconfigured via build; enter to override)"
-                : "Your Telegram numeric chat ID (allowlist)");
+                ? "Telegram chat IDs (comma-separated; preconfigured via build)"
+                : "Telegram numeric chat IDs (comma-separated allowlist)");
         root.addView(chat);
 
         pkg = field("JioHotstar package name");
