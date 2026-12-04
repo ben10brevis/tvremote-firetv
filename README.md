@@ -7,7 +7,7 @@ TV Access is an Android companion app that lets you control a paired Fire TV Sti
 - Tested device: Amazon Fire TV Stick
 - Tested OS: Fire OS 7.7.1.7 / Android 9
 - Tested streaming app: JioHotstar (`in.startv.hotstar`)
-- Default JioHotstar profile: `J`
+- Initial remembered JioHotstar profile: `J` (can be changed in Telegram)
 - Default serial: `Intiki Deepam Illalu`
 
 Other Fire TV models, Android TV devices, streaming apps and Fire OS versions are **not yet verified**. Playback navigation uses Android Accessibility and is best-effort; app UI changes, ads, dialogs or profile prompts can interrupt it.
@@ -19,7 +19,7 @@ Other Fire TV models, Android TV devices, streaming apps and Fire OS versions ar
 3. The app displays a one-time code valid for five minutes.
 4. Open [@firetvremotebot](https://t.me/firetvremotebot) and send `/connect CODE`.
 5. Keep TV Access open until it confirms pairing.
-6. Use `/devices` in Telegram to view and select your paired TVs.
+6. Use `/devices` in Telegram to view and select your paired TVs. Use `/show` to choose JioHotstar, select your profile and enter a show name.
 
 One Telegram account can pair multiple Fire TVs. Commands are routed only to the selected device belonging to that Telegram account.
 
@@ -30,8 +30,7 @@ One Telegram account can pair multiple Fire TVs. Commands are routed only to the
 - `/devices` — list paired Fire TVs
 - `/select DEVICE_ID` — select a Fire TV
 - `/disconnect [DEVICE_ID]` — disconnect a Fire TV
-- `/serial` — play/resume the default serial
-- `/serial <name>` — search and play another serial
+- `/show` — choose JioHotstar, select/remember a profile, then enter a show name
 - `/pause`, `/resume`, `/stop`, `/home`, `/status`
 
 ## Architecture

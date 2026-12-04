@@ -34,3 +34,15 @@ CREATE TABLE IF NOT EXISTS command_queue (
   delivered_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_queue_device ON command_queue(device_id, delivered_at, id);
+
+CREATE TABLE IF NOT EXISTS bot_user_settings (
+  chat_id TEXT PRIMARY KEY,
+  last_profile TEXT NOT NULL DEFAULT 'J'
+);
+CREATE TABLE IF NOT EXISTS bot_sessions (
+  chat_id TEXT PRIMARY KEY,
+  step TEXT NOT NULL,
+  selected_app TEXT NOT NULL DEFAULT 'jiohotstar',
+  profile TEXT NOT NULL DEFAULT 'J',
+  updated_at INTEGER NOT NULL
+);

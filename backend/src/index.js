@@ -17,8 +17,30 @@ async function telegram(env, method, body) {
   if (!data.ok) throw new Error(data.description || "Telegram API error");
   return data.result;
 }
-async function reply(env, chatId, text) {
-  return telegram(env, "sendMessage", { chat_id: chatId, text });
+async function reply(env, chatId, text, extra = {}) {
+  return telegram(env, "sendMessage", { chat_id: chatId, text, ...extra });
+}
+async function ensureBotTables(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS bot_user_settings (
+    chat_id TEXT PRIMARY KEY, last_profile TEXT NOT NULL DEFAULT 'J'
+  )`).run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS bot_sessions (
+    chat_id TEXT PRIMARY KEY, step TEXT NOT NULL, selected_app TEXT NOT NULL DEFAULT 'jiohotstar',
+    profile TEXT NOT NULL DEFAULT 'J', updated_at INTEGER NOT NULL
+  )`).run();
+}
+async function getLastProfile(db, chatId) {
+  const row = await db.prepare("SELECT last_profile FROM bot_user_settings WHERE chat_id = ?").bind(chatId).first();
+  return row?.last_profile || "J";
+}
+async function setSession(db, chatId, step, app = "jiohotstar", profile = "J") {
+  await db.prepare(`INSERT INTO bot_sessions (chat_id, step, selected_app, profile, updated_at)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET
+    step=excluded.step, selected_app=excluded.selected_app, profile=excluded.profile, updated_at=excluded.updated_at`)
+    .bind(chatId, step, app, profile, now()).run();
+}
+async function clearSession(db, chatId) {
+  await db.prepare("DELETE FROM bot_sessions WHERE chat_id = ?").bind(chatId).run();
 }
 async function getSelected(db, chatId) {
   const row = await db.prepare("SELECT selected_device_id FROM user_preferences WHERE chat_id = ?").bind(chatId).first();
@@ -30,16 +52,65 @@ async function getSelected(db, chatId) {
   return db.prepare("SELECT * FROM devices WHERE chat_id = ? AND active = 1 ORDER BY created_at LIMIT 1")
     .bind(chatId).first();
 }
+async function askForApp(env, chatId) {
+  return reply(env, chatId, "🎬 Choose the streaming app you want to use:", {
+    reply_markup: { inline_keyboard: [[{ text: "✨ JioHotstar", callback_data: "app:jiohotstar" }]] }
+  });
+}
+async function askForProfile(env, chatId, db) {
+  const last = await getLastProfile(db, chatId);
+  return reply(env, chatId, `👤 Choose your JioHotstar profile. Your last profile was “${last}”.`, {
+    reply_markup: { inline_keyboard: [
+      [{ text: `✓ Use ${last}`, callback_data: "profile:last" }],
+      [{ text: "＋ Change profile", callback_data: "profile:change" }]
+    ] }
+  });
+}
+async function askForShow(env, chatId, profile) {
+  return reply(env, chatId, `✅ Profile selected: ${profile}\n\n🎞️ Now enter the show name:`);
+}
+async function finishShow(env, db, chatId, showName, profile) {
+  const show = showName.trim().slice(0, 180);
+  if (!show) return reply(env, chatId, "Please send a valid show name.");
+  const device = await getSelected(db, chatId);
+  if (!device) {
+    await clearSession(db, chatId);
+    return reply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
+  }
+  await db.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, ?, ?, ?)")
+    .bind(device.id, "SERIAL", profile + "\n" + show, now()).run();
+  await clearSession(db, chatId);
+  return reply(env, chatId, `📺 Sent to ${device.name}\n🎬 App: JioHotstar\n👤 Profile: ${profile}\n▶️ Show: ${show}`);
+}
 async function handleMessage(env, msg) {
   const chatId = String(msg.chat?.id || "");
   if (msg.chat?.type !== "private" || String(msg.from?.id || "") !== chatId) return;
   const text = String(msg.text || "").trim();
-  if (!chatId || !text.startsWith("/")) return;
+  if (!chatId) return;
   const [rawCommand, ...args] = text.split(/\s+/);
   const command = rawCommand.split("@")[0].toLowerCase();
+  if (command === "/cancel") {
+    await clearSession(env.DB, chatId);
+    return reply(env, chatId, "Cancelled. Send /show whenever you're ready.");
+  }
   if (command === "/start" || command === "/help") {
+    await telegram(env, "setMyCommands", { commands: [
+      { command: "show", description: "Choose app, profile and show" },
+      { command: "devices", description: "View paired Fire TVs" },
+      { command: "select", description: "Select a Fire TV device" },
+      { command: "status", description: "Check TV connection" },
+      { command: "pause", description: "Pause playback" },
+      { command: "resume", description: "Resume playback" },
+      { command: "stop", description: "Stop playback" },
+      { command: "home", description: "Go to Fire TV home" },
+      { command: "cancel", description: "Cancel current selection" }
+    ] });
     return reply(env, chatId,
-      "📺 TV Access\n\n1) On your Fire TV, open TV Access and generate a pairing code.\n2) Send /connect CODE here.\n3) Use /devices to view your TVs.\n\nCommands: /devices, /select DEVICE_ID, /disconnect [DEVICE_ID], /serial [name], /pause, /resume, /stop, /home, /status\n\nCurrently tested on Fire TV Stick + JioHotstar only.");
+      "📺 NAVVORA TV ACCESS\n\nControl your Fire TV from Telegram.\n\n🎬 /show — choose app, profile and show\n📱 /devices — view paired TVs\n🔀 /select DEVICE_ID — switch TV\n⏸ /pause  ▶️ /resume  ⏹ /stop\n🏠 /home  ℹ️ /status\n\nCurrently supported: Fire TV Stick + JioHotstar.");
+  }
+  if (command === "/show") {
+    await setSession(env.DB, chatId, "await_app");
+    return askForApp(env, chatId);
   }
   if (command === "/connect") {
     const code = (args[0] || "").toUpperCase();
@@ -64,7 +135,7 @@ async function handleMessage(env, msg) {
     if (!results.length) return reply(env, chatId, "No Fire TVs paired yet. Open TV Access on your Fire TV and send /connect CODE.");
     const selected = await getSelected(env.DB, chatId);
     const lines = results.map(d => `${d.id === selected?.id ? "👉 " : ""}${d.name} — ${d.id} — ${d.last_seen && now() - d.last_seen < 120 ? "online" : "not recently seen"}`);
-    return reply(env, chatId, "Your Fire TVs:\n" + lines.join("\n") + "\n\nSelect one with /select DEVICE_ID");
+    return reply(env, chatId, "📺 YOUR FIRE TVs\n\n" + lines.join("\n") + "\n\nSelect one with /select DEVICE_ID");
   }
   if (command === "/select") {
     const id = args[0] || "";
@@ -81,17 +152,47 @@ async function handleMessage(env, msg) {
     await env.DB.prepare("DELETE FROM command_queue WHERE device_id = ?").bind(id).run();
     return reply(env, chatId, "Device disconnected: " + id);
   }
-  const actions = {
-    "/serial": "SERIAL", "/pause": "PAUSE", "/resume": "RESUME",
-    "/stop": "STOP", "/home": "HOME", "/status": "STATUS"
-  };
-  if (!actions[command]) return reply(env, chatId, "Unknown command. Send /help.");
-  const device = await getSelected(env.DB, chatId);
-  if (!device) return reply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
-  const arg = command === "/serial" ? (args.join(" ") || "Intiki Deepam Illalu") : "";
-  await env.DB.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, ?, ?, ?)")
-    .bind(device.id, actions[command], arg, now()).run();
-  return reply(env, chatId, `📺 Sent ${actions[command]} to ${device.name}.`);
+  const actions = { "/pause": "PAUSE", "/resume": "RESUME", "/stop": "STOP", "/home": "HOME", "/status": "STATUS" };
+  if (actions[command]) {
+    const device = await getSelected(env.DB, chatId);
+    if (!device) return reply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
+    await env.DB.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, ?, ?, ?)")
+      .bind(device.id, actions[command], "", now()).run();
+    return reply(env, chatId, `📺 Sent ${actions[command]} to ${device.name}.`);
+  }
+  if (!text.startsWith("/")) {
+    const session = await env.DB.prepare("SELECT * FROM bot_sessions WHERE chat_id = ?").bind(chatId).first();
+    if (session?.step === "await_profile_name") {
+      const profile = text.slice(0, 48);
+      if (!profile) return reply(env, chatId, "Please enter a valid profile name.");
+      await env.DB.prepare("INSERT INTO bot_user_settings (chat_id, last_profile) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET last_profile=excluded.last_profile")
+        .bind(chatId, profile).run();
+      await setSession(env.DB, chatId, "await_show", "jiohotstar", profile);
+      return askForShow(env, chatId, profile);
+    }
+    if (session?.step === "await_show") return finishShow(env, env.DB, chatId, text, session.profile || "J");
+  }
+  return reply(env, chatId, "Unknown command. Send /help.");
+}
+async function handleCallback(env, query) {
+  const chatId = String(query.message?.chat?.id || "");
+  if (!chatId || query.message?.chat?.type !== "private" || String(query.from?.id || "") !== chatId) return;
+  const data = String(query.data || "");
+  await telegram(env, "answerCallbackQuery", { callback_query_id: query.id });
+  if (data === "app:jiohotstar") {
+    const last = await getLastProfile(env.DB, chatId);
+    await setSession(env.DB, chatId, "await_profile_choice", "jiohotstar", last);
+    return askForProfile(env, chatId, env.DB);
+  }
+  if (data === "profile:last") {
+    const last = await getLastProfile(env.DB, chatId);
+    await setSession(env.DB, chatId, "await_show", "jiohotstar", last);
+    return askForShow(env, chatId, last);
+  }
+  if (data === "profile:change") {
+    await setSession(env.DB, chatId, "await_profile_name", "jiohotstar", "");
+    return reply(env, chatId, "✏️ Enter your JioHotstar profile name:");
+  }
 }
 async function route(request, env) {
   const url = new URL(request.url);
@@ -99,8 +200,10 @@ async function route(request, env) {
   if (request.method === "POST" && url.pathname === "/telegram/webhook") {
     if (!env.TELEGRAM_WEBHOOK_SECRET || request.headers.get("x-telegram-bot-api-secret-token") !== env.TELEGRAM_WEBHOOK_SECRET)
       return json({ error: "unauthorized" }, 401);
+    await ensureBotTables(env.DB);
     const update = await request.json();
     if (update.message) await handleMessage(env, update.message);
+    if (update.callback_query) await handleCallback(env, update.callback_query);
     return json({ ok: true });
   }
   if (request.method === "POST" && url.pathname === "/device/pair/start") {
@@ -127,13 +230,9 @@ async function route(request, env) {
       }
       return json({ error: "pairing_pending" }, 409);
     }
-    if (url.pathname === "/device/pair/status" && request.method === "GET") {
-      return json({ paired: true, deviceId: device.id });
-    }
+    if (url.pathname === "/device/pair/status" && request.method === "GET") return json({ paired: true, deviceId: device.id });
     if (url.pathname === "/device/commands" && request.method === "GET") {
-      const { results } = await env.DB.prepare("SELECT id, action, argument FROM command_queue WHERE device_id = ? AND delivered_at IS NULL ORDER BY id LIMIT 10")
-        .bind(device.id).all();
-
+      const { results } = await env.DB.prepare("SELECT id, action, argument FROM command_queue WHERE device_id = ? AND delivered_at IS NULL ORDER BY id LIMIT 10").bind(device.id).all();
       await env.DB.prepare("UPDATE devices SET last_seen = ? WHERE id = ?").bind(now(), device.id).run();
       return json({ commands: results });
     }

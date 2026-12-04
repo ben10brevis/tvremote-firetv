@@ -50,6 +50,7 @@ public class HotstarAccessibilityService extends AccessibilityService {
 
     private Handler handler;
     private String title = AppConfig.DEFAULT_SERIAL;
+    private String selectedProfile = AppConfig.DEFAULT_PROFILE;
     private String targetPackage = BuildConfig.DEFAULT_HOTSTAR_PACKAGE;
     private int phase = PHASE_IDLE;
     private long phaseStartedAtMs = 0L;
@@ -260,9 +261,15 @@ public class HotstarAccessibilityService extends AccessibilityService {
 
     private void startSerial(String requestedTitle) {
         cancelPendingNavigation();
-        title = (requestedTitle == null || requestedTitle.trim().isEmpty())
-                ? AppConfig.DEFAULT_SERIAL
-                : requestedTitle.trim();
+        String request = requestedTitle == null ? "" : requestedTitle.trim();
+        if (request.contains("\n")) {
+            String[] parts = request.split("\\n", 2);
+            selectedProfile = parts[0].trim().isEmpty() ? AppConfig.DEFAULT_PROFILE : parts[0].trim();
+            title = parts.length > 1 && !parts[1].trim().isEmpty() ? parts[1].trim() : AppConfig.DEFAULT_SERIAL;
+        } else {
+            selectedProfile = AppConfig.DEFAULT_PROFILE;
+            title = request.isEmpty() ? AppConfig.DEFAULT_SERIAL : request;
+        }
         targetPackage = AppConfig.getHotstarPackage(this);
         lastError = "";
         try {
@@ -382,31 +389,31 @@ public class HotstarAccessibilityService extends AccessibilityService {
             return;
         }
         if (trySelectProfile(root)) {
-            Log.i(TAG, "Retried profile click for " + AppConfig.DEFAULT_PROFILE);
+            Log.i(TAG, "Retried profile click for " + selectedProfile);
             nextActionAtMs = now + 3_000L;
         }
     }
 
     private boolean trySelectProfile(AccessibilityNodeInfo root) {
         AccessibilityNodeInfo profileLabel = findNodeByIdAndText(
-                root, id("profile_name"), AppConfig.DEFAULT_PROFILE, true);
+                root, id("profile_name"), selectedProfile, true);
         if (profileLabel == null) {
-            profileLabel = findNodeByText(root, AppConfig.DEFAULT_PROFILE, true);
+            profileLabel = findNodeByText(root, selectedProfile, true);
         }
         if (profileLabel == null || !profileLabel.isVisibleToUser()) {
             return false;
         }
         AccessibilityNodeInfo parent = profileLabel.getParent();
         if (parent != null) {
-            if (clickOrTap(parent, "profile container " + AppConfig.DEFAULT_PROFILE)) {
+            if (clickOrTap(parent, "profile container " + selectedProfile)) {
                 return true;
             }
             AccessibilityNodeInfo avatar = findNodeById(parent, id("iv_profile"));
-            if (avatar != null && clickOrTap(avatar, "profile avatar " + AppConfig.DEFAULT_PROFILE)) {
+            if (avatar != null && clickOrTap(avatar, "profile avatar " + selectedProfile)) {
                 return true;
             }
         }
-        return clickOrTap(profileLabel, "profile label " + AppConfig.DEFAULT_PROFILE);
+        return clickOrTap(profileLabel, "profile label " + selectedProfile);
     }
 
     private void handleOpenSearch(AccessibilityNodeInfo root, long now) {

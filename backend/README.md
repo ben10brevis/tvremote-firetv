@@ -38,9 +38,9 @@ Cloudflare Worker + D1 gateway for the shared **@firetvremotebot** architecture.
 
 ## Bot commands
 
-`/start`, `/help`, `/connect CODE`, `/devices`, `/select DEVICE_ID`, `/disconnect [DEVICE_ID]`, `/serial [name]`, `/pause`, `/resume`, `/stop`, `/home`, `/status`.
+`/start`, `/help`, `/connect CODE`, `/devices`, `/select DEVICE_ID`, `/disconnect [DEVICE_ID]`, `/show` (interactive app → profile → show selection), `/pause`, `/resume`, `/stop`, `/home`, `/status`.
 
-## Important release caveats
+The Worker creates its two lightweight bot conversation tables automatically on the first webhook update; no manual D1 migration is required for the interactive /show flow.\n\n## Important release caveats
 
 This is an early implementation. It still needs pairing endpoint rate limits, webhook update deduplication, D1 retention/cleanup, abuse monitoring and end-to-end testing before a broad public launch. Pairing-code issuance is currently public and must be protected with Cloudflare rate limiting before a large-scale release. Commands are acknowledged after dispatch; the Android app's UI automation remains best-effort.
 
