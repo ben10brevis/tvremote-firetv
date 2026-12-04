@@ -67,8 +67,11 @@ async function getSelected(db, chatId) {
     .bind(chatId).first();
 }
 async function askForApp(env, chatId) {
-  return safeReply(env, chatId, "🎬 Choose the streaming app you want to use:", {
-    reply_markup: { inline_keyboard: [[{ text: "✨ JioHotstar", callback_data: "app:jiohotstar" }]] }
+  return safeReply(env, chatId, "🎬 Choose the app you want to use:", {
+    reply_markup: { inline_keyboard: [
+      [{ text: "✨ JioHotstar", callback_data: "app:jiohotstar" }],
+      [{ text: "▶️ YouTube", callback_data: "app:youtube" }]
+    ] }
   });
 }
 async function askForProfile(env, chatId, db) {
@@ -96,6 +99,19 @@ async function finishShow(env, db, chatId, showName, profile) {
   await clearSession(db, chatId);
   return safeReply(env, chatId, `📺 Sent to ${device.name}\n🎬 App: JioHotstar\n👤 Profile: ${profile}\n▶️ Show: ${show}`);
 }
+async function finishYouTube(env, db, chatId, query) {
+  const title = query.trim().slice(0, 180);
+  if (!title) return safeReply(env, chatId, "Please send a valid YouTube video title.");
+  const device = await getSelected(db, chatId);
+  if (!device) {
+    await clearSession(db, chatId);
+    return safeReply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
+  }
+  await db.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, ?, ?, ?)")
+    .bind(device.id, "YOUTUBE", title, now()).run();
+  await clearSession(db, chatId);
+  return safeReply(env, chatId, `📺 Sent to ${device.name}\n▶️ App: YouTube\n🔎 Search: ${title}`);
+}
 async function handleMessage(env, msg) {
   const chatId = String(msg.chat?.id || "");
   if (msg.chat?.type !== "private" || String(msg.from?.id || "") !== chatId) return;
@@ -120,7 +136,7 @@ async function handleMessage(env, msg) {
       { command: "cancel", description: "Cancel current selection" }
     ] });
     return safeReply(env, chatId,
-      "📺 NAVVORA TV ACCESS\n\nControl your Fire TV from Telegram.\n\n🎬 /show — choose app, profile and show\n📱 /devices — view paired TVs\n🔀 /select DEVICE_ID — switch TV\n⏸ /pause  ▶️ /resume  ⏹ /stop\n🏠 /home  ℹ️ /status\n\nCurrently supported: Fire TV Stick + JioHotstar.");
+      "📺 NAVVORA TV ACCESS\n\nControl your Fire TV from Telegram.\n\n🎬 /show — choose app, profile and show\n📱 /devices — view paired TVs\n🔀 /select DEVICE_ID — switch TV\n⏸ /pause  ▶️ /resume  ⏹ /stop\n🏠 /home  ℹ️ /status\n\nCurrently supported: Fire TV Stick + JioHotstar and YouTube.");
   }
   if (command === "/show") {
     await setSession(env.DB, chatId, "await_app");
@@ -189,6 +205,7 @@ async function handleMessage(env, msg) {
       return askForShow(env, chatId, profile);
     }
     if (session?.step === "await_show") return finishShow(env, env.DB, chatId, text, session.profile || "J");
+    if (session?.step === "await_youtube_query") return finishYouTube(env, env.DB, chatId, text);
   }
   return safeReply(env, chatId, "Unknown command. Send /help.");
 }
@@ -197,6 +214,10 @@ async function handleCallback(env, query) {
   if (!chatId || query.message?.chat?.type !== "private" || String(query.from?.id || "") !== chatId) return;
   const data = String(query.data || "");
   await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id });
+  if (data === "app:youtube") {
+    await setSession(env.DB, chatId, "await_youtube_query", "youtube", "");
+    return safeReply(env, chatId, "▶️ Enter the YouTube video title or search phrase:");
+  }
   if (data === "app:jiohotstar") {
     const last = await getLastProfile(env.DB, chatId);
     await setSession(env.DB, chatId, "await_profile_choice", "jiohotstar", last);
