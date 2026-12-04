@@ -2,11 +2,15 @@ package com.navvora.tvaccess;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,11 +21,24 @@ import android.view.accessibility.AccessibilityNodeInfo;
 
 /**
  * Accessibility companion service for JioHotstar navigation and playback control on Fire OS 7 / Android 9.
- * Tracks true runtime binding state via onServiceConnected() / onUnbind() / onDestroy().
+ * Uses a polled UI-state machine verified against JioHotstar's Leanback hierarchy:
+ * Launch -> Profile "J" -> Expand Sidebar & Open Search -> Enter/Select Serial -> Primary Action (Resume/Play).
  */
 public class HotstarAccessibilityService extends AccessibilityService {
     private static final String TAG = "TVAccess.A11y";
     static final String ACTION_COMMAND = "com.navvora.tvaccess.COMMAND";
+
+    private static final long POLL_INTERVAL_MS = 700L;
+    private static final long STEP_TIMEOUT_MS = 22_000L;
+    private static final long SEARCH_SETTLE_MS = 2_000L;
+
+    private static final int PHASE_IDLE = 0;
+    private static final int PHASE_WAIT_LAUNCH = 1;
+    private static final int PHASE_WAIT_HOME = 2;
+    private static final int PHASE_OPEN_SEARCH = 3;
+    private static final int PHASE_ENTER_SEARCH = 4;
+    private static final int PHASE_SELECT_RESULT = 5;
+    private static final int PHASE_CLICK_PLAY = 6;
 
     private static volatile boolean serviceConnected = false;
     private static volatile long connectedAtElapsedMs = 0L;
@@ -31,9 +48,17 @@ public class HotstarAccessibilityService extends AccessibilityService {
 
     private Handler handler;
     private String title = AppConfig.DEFAULT_SERIAL;
-    private int phase = 0;
+    private String targetPackage = BuildConfig.DEFAULT_HOTSTAR_PACKAGE;
+    private int phase = PHASE_IDLE;
+    private long phaseStartedAtMs = 0L;
+    private long nextActionAtMs = 0L;
+    private boolean profileClicked = false;
+    private boolean searchTextEntered = false;
+    private boolean historyClicked = false;
     private BroadcastReceiver receiver;
     private long lastEventLogElapsedMs = 0L;
+
+    private final Runnable pollTask = this::stepSerialFlow;
 
     static boolean isConnected() {
         return serviceConnected;
@@ -131,7 +156,9 @@ public class HotstarAccessibilityService extends AccessibilityService {
                     } else if ("PAUSE".equals(action)) {
                         clickAny(new String[]{"Pause", "pause"});
                     } else if ("RESUME".equals(action)) {
-                        clickAny(new String[]{"Resume", "Play", "Continue watching"});
+                        if (!clickById(getRootInActiveWindow(), id("primary_action"))) {
+                            clickAny(new String[]{"Resume", "Play", "Continue watching", "Watch now"});
+                        }
                     } else if ("STOP".equals(action)) {
                         cancelPendingNavigation();
                         clickAny(new String[]{"Stop", "Close"});
@@ -160,7 +187,20 @@ public class HotstarAccessibilityService extends AccessibilityService {
         if (handler != null) {
             handler.removeCallbacksAndMessages(null);
         }
-        phase = 0;
+        phase = PHASE_IDLE;
+        profileClicked = false;
+        searchTextEntered = false;
+        historyClicked = false;
+    }
+
+    private void setPhase(int nextPhase) {
+        phase = nextPhase;
+        phaseStartedAtMs = SystemClock.elapsedRealtime();
+        Log.i(TAG, "Transitioned to phase=" + nextPhase + " title=" + title);
+    }
+
+    private String id(String shortId) {
+        return targetPackage + ":id/" + shortId;
     }
 
     private void startSerial(String requestedTitle) {
@@ -168,68 +208,393 @@ public class HotstarAccessibilityService extends AccessibilityService {
         title = (requestedTitle == null || requestedTitle.trim().isEmpty())
                 ? AppConfig.DEFAULT_SERIAL
                 : requestedTitle.trim();
-        phase = 0;
-        String pkg = AppConfig.getHotstarPackage(this);
+        targetPackage = AppConfig.getHotstarPackage(this);
+        lastError = "";
         try {
             PackageManager pm = getPackageManager();
-            pm.getPackageInfo(pkg, 0);
-            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            pm.getPackageInfo(targetPackage, 0);
+            Intent launch = pm.getLaunchIntentForPackage(targetPackage);
             if (launch == null) {
-                launch = pm.getLeanbackLaunchIntentForPackage(pkg);
+                launch = pm.getLeanbackLaunchIntentForPackage(targetPackage);
             }
             if (launch == null) {
-                lastError = "No launch intent found for package: " + pkg;
+                lastError = "No launch intent found for package: " + targetPackage;
                 Log.w(TAG, lastError);
                 return;
             }
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(launch);
-            Log.i(TAG, "Launched JioHotstar package=" + pkg + " for serial");
-
-            handler.postDelayed(() -> {
-                phase = 1;
-                boolean profileClicked = clickExact(AppConfig.DEFAULT_PROFILE);
-                Log.i(TAG, "Phase 1 profile click (" + AppConfig.DEFAULT_PROFILE + ")=" + profileClicked);
-                handler.postDelayed(() -> {
-                    phase = 2;
-                    if (!clickAny(new String[]{"Search", "search"})) {
-                        handler.postDelayed(() -> clickAny(new String[]{"Search", "search"}), 2500);
-                    }
-                    handler.postDelayed(this::enterSearch, 3000);
-                }, 3500);
-            }, 9000);
+            Log.i(TAG, "Launched JioHotstar package=" + targetPackage + " for serial=" + title);
+            setPhase(PHASE_WAIT_LAUNCH);
+            nextActionAtMs = SystemClock.elapsedRealtime() + 1_500L;
+            handler.postDelayed(pollTask, 1_500L);
         } catch (PackageManager.NameNotFoundException e) {
-            lastError = "Package not installed: " + pkg;
+            lastError = "Package not installed: " + targetPackage;
             Log.w(TAG, lastError, e);
         } catch (RuntimeException e) {
-            lastError = "Failed to launch " + pkg + ": " + e.getMessage();
+            lastError = "Failed to launch " + targetPackage + ": " + e.getMessage();
             Log.e(TAG, lastError, e);
         }
     }
 
-    private void enterSearch() {
+    private void stepSerialFlow() {
+        if (phase == PHASE_IDLE) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (now - phaseStartedAtMs > STEP_TIMEOUT_MS) {
+            lastError = "Timed out in phase " + phase + " while navigating to " + title;
+            Log.w(TAG, lastError);
+            cancelPendingNavigation();
+            return;
+        }
+        if (now < nextActionAtMs) {
+            handler.postDelayed(pollTask, POLL_INTERVAL_MS);
+            return;
+        }
+
         try {
             AccessibilityNodeInfo root = getRootInActiveWindow();
-            if (root == null) {
-                Log.w(TAG, "enterSearch: root window is null");
+            if (root != null && targetPackage.equals(String.valueOf(root.getPackageName()))) {
+                runPhaseStep(root, now);
+            }
+        } catch (RuntimeException e) {
+            lastError = "Navigation error in phase " + phase + ": " + e.getMessage();
+            Log.e(TAG, lastError, e);
+        }
+
+        if (phase != PHASE_IDLE) {
+            handler.postDelayed(pollTask, POLL_INTERVAL_MS);
+        }
+    }
+
+    private void runPhaseStep(AccessibilityNodeInfo root, long now) {
+        switch (phase) {
+            case PHASE_WAIT_LAUNCH:
+                handleWaitLaunch(root, now);
+                break;
+            case PHASE_WAIT_HOME:
+                handleWaitHome(root, now);
+                break;
+            case PHASE_OPEN_SEARCH:
+                handleOpenSearch(root, now);
+                break;
+            case PHASE_ENTER_SEARCH:
+                handleEnterSearch(root, now);
+                break;
+            case PHASE_SELECT_RESULT:
+                handleSelectResult(root, now);
+                break;
+            case PHASE_CLICK_PLAY:
+                handleClickPlay(root);
+                break;
+            default:
+                cancelPendingNavigation();
+                break;
+        }
+    }
+
+    private void handleWaitLaunch(AccessibilityNodeInfo root, long now) {
+        if (findNodeById(root, id("primary_action")) != null && isShowPageMatching(root, title)) {
+            setPhase(PHASE_CLICK_PLAY);
+            return;
+        }
+        if (findNodeById(root, id("search_bar")) != null) {
+            setPhase(PHASE_ENTER_SEARCH);
+            return;
+        }
+        if (trySelectProfile(root)) {
+            profileClicked = true;
+            setPhase(PHASE_WAIT_HOME);
+            nextActionAtMs = now + 3_000L;
+            return;
+        }
+        if (findNodeById(root, id("menu_item_container")) != null
+                && findNodeById(root, id("tv_who_is_watching")) == null) {
+            Log.i(TAG, "Profile prompt not shown; Home already active");
+            setPhase(PHASE_OPEN_SEARCH);
+        }
+    }
+
+    private void handleWaitHome(AccessibilityNodeInfo root, long now) {
+        if (findNodeById(root, id("search_bar")) != null) {
+            setPhase(PHASE_ENTER_SEARCH);
+            return;
+        }
+        if (findNodeById(root, id("tv_who_is_watching")) == null
+                && findNodeById(root, id("menu_item_container")) != null) {
+            setPhase(PHASE_OPEN_SEARCH);
+            return;
+        }
+        if (trySelectProfile(root)) {
+            Log.i(TAG, "Retried profile click for " + AppConfig.DEFAULT_PROFILE);
+            nextActionAtMs = now + 3_000L;
+        }
+    }
+
+    private boolean trySelectProfile(AccessibilityNodeInfo root) {
+        AccessibilityNodeInfo profileLabel = findNodeByIdAndText(
+                root, id("profile_name"), AppConfig.DEFAULT_PROFILE, true);
+        if (profileLabel == null) {
+            profileLabel = findNodeByText(root, AppConfig.DEFAULT_PROFILE, true);
+        }
+        if (profileLabel == null || !profileLabel.isVisibleToUser()) {
+            return false;
+        }
+        AccessibilityNodeInfo parent = profileLabel.getParent();
+        if (parent != null) {
+            if (clickOrTap(parent, "profile container " + AppConfig.DEFAULT_PROFILE)) {
+                return true;
+            }
+            AccessibilityNodeInfo avatar = findNodeById(parent, id("iv_profile"));
+            if (avatar != null && clickOrTap(avatar, "profile avatar " + AppConfig.DEFAULT_PROFILE)) {
+                return true;
+            }
+        }
+        return clickOrTap(profileLabel, "profile label " + AppConfig.DEFAULT_PROFILE);
+    }
+
+    private void handleOpenSearch(AccessibilityNodeInfo root, long now) {
+        if (findNodeById(root, id("primary_action")) != null) {
+            setPhase(PHASE_CLICK_PLAY);
+            return;
+        }
+        if (findNodeById(root, id("search_bar")) != null) {
+            setPhase(PHASE_ENTER_SEARCH);
+            return;
+        }
+        AccessibilityNodeInfo searchTitle = findNodeByIdAndText(root, id("tv_title"), "Search", true);
+        if (searchTitle != null && searchTitle.isVisibleToUser()) {
+            AccessibilityNodeInfo clickable = findClickableAncestor(searchTitle);
+            if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                Log.i(TAG, "Clicked expanded sidebar Search");
+                nextActionAtMs = now + 1_500L;
                 return;
             }
-            AccessibilityNodeInfo edit = findEdit(root);
+        }
+        try {
+            Intent exploreIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("hotstar://explore"));
+            exploreIntent.setPackage(targetPackage);
+            exploreIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(exploreIntent);
+            Log.i(TAG, "Launched JioHotstar Search screen via hotstar://explore");
+            nextActionAtMs = now + 2_200L;
+        } catch (RuntimeException e) {
+            lastError = "Failed to open search screen: " + e.getMessage();
+            Log.w(TAG, lastError, e);
+            nextActionAtMs = now + 1_500L;
+        }
+    }
+
+    private void handleEnterSearch(AccessibilityNodeInfo root, long now) {
+        if (findNodeById(root, id("primary_action")) != null) {
+            setPhase(PHASE_CLICK_PLAY);
+            return;
+        }
+        if (findNodeById(root, id("hero_img")) != null
+                || findNodeById(root, id("suggest_text")) != null) {
+            setPhase(PHASE_SELECT_RESULT);
+            return;
+        }
+        if (!historyClicked) {
+            AccessibilityNodeInfo historyMatch = findNodeByIdAndText(root, id("history_record"), title, false);
+            if (historyMatch != null && clickOrTap(historyMatch, "search history " + title)) {
+                historyClicked = true;
+                setPhase(PHASE_SELECT_RESULT);
+                nextActionAtMs = now + 2_000L;
+                return;
+            }
+        }
+        if (!searchTextEntered) {
+            AccessibilityNodeInfo edit = findNodeById(root, id("search_bar"));
+            if (edit == null) {
+                edit = findEdit(root);
+            }
             if (edit != null) {
                 edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
                 Bundle b = new Bundle();
                 b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, title);
                 boolean setOk = edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
-                Log.i(TAG, "enterSearch: ACTION_SET_TEXT=" + setOk);
-                handler.postDelayed(() -> clickAny(new String[]{title}), 4500);
-            } else {
-                clickAny(new String[]{"Search", "search"});
-                handler.postDelayed(this::enterSearch, 1800);
+                Log.i(TAG, "Entered search query=" + title + " setOk=" + setOk);
+                if (setOk) {
+                    searchTextEntered = true;
+                    setPhase(PHASE_SELECT_RESULT);
+                    nextActionAtMs = now + SEARCH_SETTLE_MS;
+                    return;
+                }
             }
-        } catch (RuntimeException e) {
-            lastError = "enterSearch error: " + e.getMessage();
-            Log.e(TAG, lastError, e);
         }
+        if (clickAny(new String[]{"Search", "search"})) {
+            nextActionAtMs = now + 800L;
+        }
+    }
+
+    private void handleSelectResult(AccessibilityNodeInfo root, long now) {
+        if (findNodeById(root, id("primary_action")) != null) {
+            setPhase(PHASE_CLICK_PLAY);
+            return;
+        }
+        AccessibilityNodeInfo heroTitle = findNodeById(root, id("hero_title"));
+        if (heroTitle != null && textMatches(heroTitle.getText(), title, false)) {
+            AccessibilityNodeInfo heroImg = findNodeById(root, id("hero_img"));
+            if (heroImg != null && clickOrTap(heroImg, "hero result " + title)) {
+                nextActionAtMs = now + 2_000L;
+                return;
+            }
+        }
+        AccessibilityNodeInfo exactSuggest = findNodeByIdAndText(root, id("suggest_text"), title, true);
+        if (exactSuggest != null && clickOrTap(exactSuggest, "exact suggestion " + title)) {
+            nextActionAtMs = now + 2_000L;
+            return;
+        }
+        AccessibilityNodeInfo partialSuggest = findNodeByIdAndText(root, id("suggest_text"), title, false);
+        if (partialSuggest != null && clickOrTap(partialSuggest, "suggestion " + title)) {
+            nextActionAtMs = now + 2_000L;
+            return;
+        }
+        AccessibilityNodeInfo horizontalMatch = findNodeByIdAndText(
+                root, id("search_horizontal_title"), title, false);
+        if (horizontalMatch != null && clickOrTap(horizontalMatch, "horizontal result " + title)) {
+            nextActionAtMs = now + 2_000L;
+            return;
+        }
+        AccessibilityNodeInfo fallbackHero = findNodeById(root, id("hero_img"));
+        if (fallbackHero != null && now - phaseStartedAtMs > 4_000L
+                && clickOrTap(fallbackHero, "top hero fallback")) {
+            nextActionAtMs = now + 2_000L;
+            return;
+        }
+        if (historyClicked && !searchTextEntered && findNodeById(root, id("search_bar")) != null
+                && now - phaseStartedAtMs > 3_000L) {
+            Log.i(TAG, "History click did not leave search screen; entering query text");
+            setPhase(PHASE_ENTER_SEARCH);
+        }
+    }
+
+    private void handleClickPlay(AccessibilityNodeInfo root) {
+        AccessibilityNodeInfo primary = findNodeById(root, id("primary_action"));
+        if (primary != null) {
+            AccessibilityNodeInfo label = findNodeById(primary, id("textLabel"));
+            String labelText = label == null || label.getText() == null ? "primary_action" : label.getText().toString();
+            if (clickOrTap(primary, "primary_action (" + labelText + ")")) {
+                Log.i(TAG, "Playback started for " + title + " via " + labelText);
+                cancelPendingNavigation();
+                return;
+            }
+        }
+        if (clickAny(new String[]{"Resume", "Continue watching", "Watch now", "Play"})) {
+            Log.i(TAG, "Playback started for " + title + " via text match");
+            cancelPendingNavigation();
+        }
+    }
+
+    private boolean isShowPageMatching(AccessibilityNodeInfo root, String expectedTitle) {
+        AccessibilityNodeInfo desc = findNodeById(root, id("tv_description"));
+        return desc != null || findNodeByText(root, expectedTitle, false) != null;
+    }
+
+    private boolean clickOrTap(AccessibilityNodeInfo node, String description) {
+        if (node == null) {
+            return false;
+        }
+        AccessibilityNodeInfo clickable = findClickableAncestor(node);
+        if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            Log.i(TAG, "ACTION_CLICK succeeded: " + description);
+            return true;
+        }
+        Rect bounds = new Rect();
+        (clickable != null ? clickable : node).getBoundsInScreen(bounds);
+        if (bounds.isEmpty()) {
+            return false;
+        }
+        boolean dispatched = tapPoint(bounds.centerX(), bounds.centerY());
+        Log.i(TAG, "dispatchGesture tap (" + bounds.centerX() + "," + bounds.centerY()
+                + ") for " + description + "=" + dispatched);
+        return dispatched;
+    }
+
+    private boolean tapPoint(int x, int y) {
+        Path path = new Path();
+        path.moveTo(x, y);
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0L, 60L))
+                .build();
+        return dispatchGesture(gesture, null, null);
+    }
+
+    private AccessibilityNodeInfo findClickableAncestor(AccessibilityNodeInfo node) {
+        AccessibilityNodeInfo current = node;
+        while (current != null) {
+            if (current.isClickable()) {
+                return current;
+            }
+            current = current.getParent();
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findNodeById(AccessibilityNodeInfo root, String viewId) {
+        if (root == null || viewId == null) {
+            return null;
+        }
+        if (viewId.equals(root.getViewIdResourceName())) {
+            return root;
+        }
+        for (int i = 0; i < root.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findNodeById(root.getChild(i), viewId);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findNodeByIdAndText(
+            AccessibilityNodeInfo root, String viewId, String target, boolean exact) {
+        if (root == null || viewId == null) {
+            return null;
+        }
+        if (viewId.equals(root.getViewIdResourceName())
+                && (textMatches(root.getText(), target, exact)
+                || textMatches(root.getContentDescription(), target, exact))) {
+            return root;
+        }
+        for (int i = 0; i < root.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findNodeByIdAndText(root.getChild(i), viewId, target, exact);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findNodeByText(AccessibilityNodeInfo root, String target, boolean exact) {
+        if (root == null) {
+            return null;
+        }
+        if (textMatches(root.getText(), target, exact)
+                || textMatches(root.getContentDescription(), target, exact)) {
+            return root;
+        }
+        for (int i = 0; i < root.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findNodeByText(root.getChild(i), target, exact);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    static boolean textMatches(CharSequence actual, String expected, boolean exact) {
+        if (actual == null || expected == null) {
+            return false;
+        }
+        String a = actual.toString().trim();
+        String e = expected.trim();
+        if (a.isEmpty() || e.isEmpty()) {
+            return false;
+        }
+        return exact ? a.equalsIgnoreCase(e) : a.toLowerCase().contains(e.toLowerCase());
     }
 
     private AccessibilityNodeInfo findEdit(AccessibilityNodeInfo n) {
@@ -248,9 +613,9 @@ public class HotstarAccessibilityService extends AccessibilityService {
         return null;
     }
 
-    private boolean clickExact(String text) {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        return root != null && clickNode(root, text, true);
+    private boolean clickById(AccessibilityNodeInfo root, String viewId) {
+        AccessibilityNodeInfo node = findNodeById(root, viewId);
+        return node != null && clickOrTap(node, viewId);
     }
 
     private boolean clickAny(String[] texts) {
@@ -259,35 +624,8 @@ public class HotstarAccessibilityService extends AccessibilityService {
             return false;
         }
         for (String t : texts) {
-            if (clickNode(root, t, false)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean clickNode(AccessibilityNodeInfo n, String text, boolean exact) {
-        if (n == null) {
-            return false;
-        }
-        CharSequence cs = n.getText();
-        CharSequence ds = n.getContentDescription();
-        String s = cs == null ? "" : cs.toString();
-        String d = ds == null ? "" : ds.toString();
-        boolean match = exact
-                ? (s.equalsIgnoreCase(text) || d.equalsIgnoreCase(text))
-                : (s.toLowerCase().contains(text.toLowerCase()) || d.toLowerCase().contains(text.toLowerCase()));
-        if (match) {
-            AccessibilityNodeInfo p = n;
-            while (p != null) {
-                if (p.isClickable() && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return true;
-                }
-                p = p.getParent();
-            }
-        }
-        for (int i = 0; i < n.getChildCount(); i++) {
-            if (clickNode(n.getChild(i), text, exact)) {
+            AccessibilityNodeInfo match = findNodeByText(root, t, false);
+            if (match != null && clickOrTap(match, t)) {
                 return true;
             }
         }
@@ -307,33 +645,6 @@ public class HotstarAccessibilityService extends AccessibilityService {
             lastEventLogElapsedMs = now;
             Log.i(TAG, "onAccessibilityEvent: type=WINDOW_STATE_CHANGED pkg="
                     + lastEventPackage + " cls=" + e.getClassName() + " phase=" + phase);
-        }
-
-        if (phase < 2) {
-            return;
-        }
-        try {
-            if (phase == 2) {
-                if (clickAny(new String[]{title})) {
-                    phase = 3;
-                    Log.i(TAG, "Phase 2 -> 3: selected show tile");
-                    handler.postDelayed(() -> {
-                        if (!clickAny(new String[]{"Continue watching", "Resume", "Play", "Watch now"})) {
-                            clickAny(new String[]{"Play"});
-                        }
-                        phase = 4;
-                        Log.i(TAG, "Phase 3 -> 4: playback action dispatched");
-                    }, 5000);
-                }
-            } else if (phase == 3) {
-                if (clickAny(new String[]{"Continue watching", "Resume", "Watch now"})) {
-                    phase = 4;
-                    Log.i(TAG, "Phase 3 -> 4: resume action dispatched");
-                }
-            }
-        } catch (RuntimeException ex) {
-            lastError = "onAccessibilityEvent error: " + ex.getMessage();
-            Log.e(TAG, lastError, ex);
         }
     }
 

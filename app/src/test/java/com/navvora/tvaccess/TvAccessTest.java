@@ -76,4 +76,14 @@ public class TvAccessTest {
         assertFalse(AppConfig.containsServiceComponent("", pkg, cls));
         assertFalse(AppConfig.containsServiceComponent(null, pkg, cls));
     }
+
+    @Test
+    public void textMatchesHandlesExactAndPartialCaseInsensitively() {
+        assertTrue(HotstarAccessibilityService.textMatches("J", "J", true));
+        assertTrue(HotstarAccessibilityService.textMatches(" j ", "J", true));
+        assertFalse(HotstarAccessibilityService.textMatches("JioHotstar", "J", true));
+        assertTrue(HotstarAccessibilityService.textMatches("Intiki Deepam Illalu", "intiki deepam", false));
+        assertFalse(HotstarAccessibilityService.textMatches("", "J", true));
+        assertFalse(HotstarAccessibilityService.textMatches(null, "J", true));
+    }
 }
