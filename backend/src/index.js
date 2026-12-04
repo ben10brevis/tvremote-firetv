@@ -32,6 +32,7 @@ async function getSelected(db, chatId) {
 }
 async function handleMessage(env, msg) {
   const chatId = String(msg.chat?.id || "");
+  if (msg.chat?.type !== "private" || String(msg.from?.id || "") !== chatId) return;
   const text = String(msg.text || "").trim();
   if (!chatId || !text.startsWith("/")) return;
   const [rawCommand, ...args] = text.split(/\s+/);
