@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Navvora TV Access</string>
+    <string name="app_name">TV Access</string>
     <string name="accessibility_service_description">Allows TV Access to navigate JioHotstar when you send a Telegram command.</string>
 </resources>
