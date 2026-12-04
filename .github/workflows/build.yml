@@ -25,6 +25,15 @@ jobs:
         run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
+      - name: Validate gateway configuration
+        env:
+          GATEWAY_BASE_URL: ${{ vars.GATEWAY_BASE_URL }}
+        run: |
+          if [ -z "$GATEWAY_BASE_URL" ]; then
+            echo "::error::Set the GATEWAY_BASE_URL Actions variable after deploying the Cloudflare Worker."
+            exit 1
+          fi
+          case "$GATEWAY_BASE_URL" in https://*) ;; *) echo "::error::GATEWAY_BASE_URL must use HTTPS."; exit 1 ;; esac
       - name: Run unit tests and build debug APK
         env:
           GATEWAY_BASE_URL: ${{ vars.GATEWAY_BASE_URL }}
