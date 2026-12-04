@@ -1,67 +1,93 @@
 # TV Access
 
-TV Access is an Android companion app that lets you control a paired Fire TV Stick through the shared Telegram bot **@firetvremotebot**.
+**Control your paired Fire TV Stick from Telegram — using the shared bot [@firetvremotebot](https://t.me/firetvremotebot).**
 
-## Current tested compatibility
+[![Build TV Access APK](https://github.com/ben10brevis/tvremote-firetv/actions/workflows/build.yml/badge.svg)](https://github.com/ben10brevis/tvremote-firetv/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/ben10brevis/tvremote-firetv?display_name=tag)](https://github.com/ben10brevis/tvremote-firetv/releases/latest)
 
-- Tested device: Amazon Fire TV Stick
-- Tested OS: Fire OS 7.7.1.7 / Android 9
-- Tested streaming app: JioHotstar (`in.startv.hotstar`)
-- Initial remembered JioHotstar profile: `J` (can be changed in Telegram)
-- Default serial: `Intiki Deepam Illalu`
+## 📥 Downloads
 
-Other Fire TV models, Android TV devices, streaming apps and Fire OS versions are **not yet verified**. Playback navigation uses Android Accessibility and is best-effort; app UI changes, ads, dialogs or profile prompts can interrupt it.
+Open **[TV Access Releases](https://github.com/ben10brevis/tvremote-firetv/releases/latest)** and download:
 
-## User pairing flow
+| File | Use |
+|---|---|
+| `app-release.apk` | Recommended — signed release build |
+| `app-debug.apk` | Debug/testing build |
 
-1. Install the TV Access APK on your Fire TV.
-2. Open TV Access and choose **Connect Telegram account**.
-3. The app displays a one-time code valid for five minutes.
-4. Open [@firetvremotebot](https://t.me/firetvremotebot) and send `/connect CODE`.
-5. Keep TV Access open until it confirms pairing.
-6. Use `/devices` in Telegram to view and select your paired TVs. Use `/show` to choose JioHotstar, select your profile and enter a show name.
+Install the release APK on your Fire TV Stick. If GitHub shows no release yet, the maintainer must first configure the signing secrets and run the workflow with **Publish a GitHub Release** enabled.
 
-One Telegram account can pair multiple Fire TVs. Commands are routed only to the selected device belonging to that Telegram account.
+## ✨ Features
 
-## Telegram commands
+- 🔗 Pair a Fire TV with a six-digit one-time code
+- 📱 Manage multiple paired Fire TV devices from one Telegram account
+- 🎬 Start a JioHotstar show using `/show`
+- 👤 Select and remember the JioHotstar profile
+- ⏯️ Send pause, resume, stop and home commands
+- 🔐 Per-device credentials protected with Android Keystore
+- ☁️ Cloudflare Worker + D1 backend; bot credentials are not embedded in the APK
 
-- `/start` or `/help` — instructions
-- `/connect CODE` — pair a Fire TV
-- `/devices` — list paired Fire TVs
-- `/select DEVICE_ID` — select a Fire TV
-- `/disconnect [DEVICE_ID]` — disconnect a Fire TV
-- `/show` — choose JioHotstar, select/remember a profile, then enter a show name
-- `/pause`, `/resume`, `/stop`, `/home`, `/status`
+## 🚀 How to use
 
-## Architecture
+### 1. Install and pair
+
+1. Download `app-release.apk` from the [latest release](https://github.com/ben10brevis/tvremote-firetv/releases/latest).
+2. Install it on your Fire TV Stick. If prompted, allow installation from the app you used to open the APK.
+3. Open **TV Access** and enable its Accessibility service when prompted/instructed by the app.
+4. In TV Access, choose **Connect Telegram account** and note the six-digit code.
+5. On your phone, open [@firetvremotebot](https://t.me/firetvremotebot) and send `/connect 123456`, replacing the example with the code shown on your TV.
+6. Wait for the pairing confirmation.
+
+### 2. Start a show
+
+1. In Telegram, send `/devices` and select your Fire TV if you have more than one.
+2. Send `/show`.
+3. Choose **JioHotstar**, then select your profile.
+4. Enter the show or serial name.
+5. Keep the TV Access service enabled while the TV performs the navigation.
+
+### 3. Other bot commands
+
+| Command | Action |
+|---|---|
+| `/start`, `/help` | Show bot instructions |
+| `/devices` | List paired TVs |
+| `/select DEVICE_ID` | Select a paired TV |
+| `/disconnect [DEVICE_ID]` | Disconnect a TV |
+| `/pause`, `/resume` | Playback controls |
+| `/stop`, `/home` | Stop automation / go home |
+| `/status` | Check device status |
+
+## 📺 Compatibility
+
+- **Tested:** Amazon Fire TV Stick
+- **Tested OS:** Fire OS 7.7.1.7 / Android 9
+- **Currently supported streaming app:** JioHotstar (`in.startv.hotstar`)
+- **Initial remembered profile:** `J` (changeable in Telegram)
+
+Other Fire TV models, Android TV devices, streaming apps and Fire OS versions are not yet verified. Playback navigation uses Android Accessibility and is best-effort; app UI changes, ads, dialogs or profile prompts can interrupt it.
+
+## 🧩 How it works
 
 - Cloudflare Worker receives Telegram webhook updates for the shared bot.
 - Cloudflare D1 stores pairing state and per-device command queues.
 - Each Fire TV polls only its own queue using a unique random device credential.
-- The device credential is encrypted at rest using Android Keystore AES-GCM.
-- The Telegram bot token and webhook secret stay in Cloudflare Worker secrets and are never embedded in the APK.
+- Device credentials are encrypted at rest using Android Keystore AES-GCM.
+- Telegram bot token and webhook secret remain in Cloudflare Worker secrets.
 - Commands are acknowledged by the device after dispatch.
 
-## Backend deployment (maintainer)
+## 🛠️ Maintainer: backend and signing setup
 
-See [backend/README.md](backend/README.md). Before building a distributable APK:
+See [backend/README.md](backend/README.md) for Worker deployment. Configure the Worker secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`, and set the webhook to `/telegram/webhook`.
 
-1. Deploy the Worker and D1 database.
-2. Configure Worker secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`.
-3. Set the Telegram webhook to `/telegram/webhook` with the matching secret token.
-4. Set the GitHub Actions repository variable `GATEWAY_BASE_URL` to the deployed Worker URL (for example, `https://your-worker.your-subdomain.workers.dev`).
-5. Run the **Build TV Access APK** workflow and test pairing on a Fire TV Stick.
+For signed APK builds, add these GitHub repository Actions secrets (Settings → Secrets and variables → Actions):
 
-Do not publish an APK built with an empty gateway URL; pairing will not work.
+- `RELEASE_KEYSTORE_BASE64` — base64 text of the PKCS#12 release keystore
+- `RELEASE_STORE_PASSWORD` — keystore password
+- `RELEASE_KEY_ALIAS` — signing key alias
+- `RELEASE_KEY_PASSWORD` — signing key password
 
-## Build locally
+Set the repository Actions variable `GATEWAY_BASE_URL` to the deployed HTTPS Worker URL if it differs from the configured default. Run **Actions → Build TV Access APK → Run workflow**, keep **Publish a GitHub Release** enabled, and provide a new release tag. Keep the keystore and passwords private and backed up; losing the signing key prevents future APK updates from being signed as the same app.
 
-```sh
-GATEWAY_BASE_URL="https://your-worker.your-subdomain.workers.dev" ./gradlew testDebugUnitTest assembleDebug
-```
+## 🔒 Security notes
 
-APK output: `app/build/outputs/apk/debug/app-debug.apk`.
-
-## Security and release status
-
-This is an early public implementation, not yet a production-hardened service. Before inviting large numbers of users, add abuse/rate limits for pairing, Telegram webhook update deduplication, queue retention/cleanup, operational monitoring and a complete end-to-end test. Keep ADB port 5555 off the public internet. Never commit bot tokens, webhook secrets, or user device credentials.
+This is an early public implementation, not yet a production-hardened service. Keep ADB port 5555 off the public internet. Never commit bot tokens, webhook secrets, signing keys, or user device credentials.
