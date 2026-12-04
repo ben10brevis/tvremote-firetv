@@ -25,20 +25,20 @@ jobs:
         run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
-      - name: Validate gateway configuration
-        env:
-          GATEWAY_BASE_URL: ${{ vars.GATEWAY_BASE_URL }}
-        run: |
-          if [ -z "$GATEWAY_BASE_URL" ]; then
-            echo "::error::Set the GATEWAY_BASE_URL Actions variable after deploying the Cloudflare Worker."
-            exit 1
-          fi
-          case "$GATEWAY_BASE_URL" in https://*) ;; *) echo "::error::GATEWAY_BASE_URL must use HTTPS."; exit 1 ;; esac
       - name: Run unit tests and build debug APK
         env:
           GATEWAY_BASE_URL: ${{ vars.GATEWAY_BASE_URL }}
         run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
+      - name: Validate configured gateway URL
+        if: vars.GATEWAY_BASE_URL != ''
+        env:
+          GATEWAY_BASE_URL: ${{ vars.GATEWAY_BASE_URL }}
+        run: case "$GATEWAY_BASE_URL" in https://*) ;; *) echo "::error::GATEWAY_BASE_URL must use HTTPS."; exit 1 ;; esac
+      - name: Skip APK publication until gateway is deployed
+        if: vars.GATEWAY_BASE_URL == ''
+        run: echo "Gateway URL is not configured; compile/tests ran, but no APK artifact will be published."
       - uses: actions/upload-artifact@v4
+        if: vars.GATEWAY_BASE_URL != ''
         with:
           name: tv-access-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
