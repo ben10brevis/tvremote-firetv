@@ -9,6 +9,7 @@ async function sha(value) {
 function randomHex(bytes = 24) {
   const a = new Uint8Array(bytes); crypto.getRandomValues(a); return hex(a);
 }
+let tablesReady = false;
 async function telegram(env, method, body) {
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
@@ -17,10 +18,22 @@ async function telegram(env, method, body) {
   if (!data.ok) throw new Error(data.description || "Telegram API error");
   return data.result;
 }
+async function safeTelegram(env, method, body) {
+  try {
+    return await telegram(env, method, body);
+  } catch (e) {
+    console.warn("telegram_api_warn", method, e?.message || "unknown");
+    return null;
+  }
+}
 async function reply(env, chatId, text, extra = {}) {
   return telegram(env, "sendMessage", { chat_id: chatId, text, ...extra });
 }
+async function safeReply(env, chatId, text, extra = {}) {
+  return safeTelegram(env, "sendMessage", { chat_id: chatId, text, ...extra });
+}
 async function ensureBotTables(db) {
+  if (tablesReady) return;
   await db.prepare(`CREATE TABLE IF NOT EXISTS bot_user_settings (
     chat_id TEXT PRIMARY KEY, last_profile TEXT NOT NULL DEFAULT 'J'
   )`).run();
@@ -28,6 +41,7 @@ async function ensureBotTables(db) {
     chat_id TEXT PRIMARY KEY, step TEXT NOT NULL, selected_app TEXT NOT NULL DEFAULT 'jiohotstar',
     profile TEXT NOT NULL DEFAULT 'J', updated_at INTEGER NOT NULL
   )`).run();
+  tablesReady = true;
 }
 async function getLastProfile(db, chatId) {
   const row = await db.prepare("SELECT last_profile FROM bot_user_settings WHERE chat_id = ?").bind(chatId).first();
@@ -53,13 +67,13 @@ async function getSelected(db, chatId) {
     .bind(chatId).first();
 }
 async function askForApp(env, chatId) {
-  return reply(env, chatId, "🎬 Choose the streaming app you want to use:", {
+  return safeReply(env, chatId, "🎬 Choose the streaming app you want to use:", {
     reply_markup: { inline_keyboard: [[{ text: "✨ JioHotstar", callback_data: "app:jiohotstar" }]] }
   });
 }
 async function askForProfile(env, chatId, db) {
   const last = await getLastProfile(db, chatId);
-  return reply(env, chatId, `👤 Choose your JioHotstar profile. Your last profile was “${last}”.`, {
+  return safeReply(env, chatId, `👤 Choose your JioHotstar profile. Your last profile was “${last}”.`, {
     reply_markup: { inline_keyboard: [
       [{ text: `✓ Use ${last}`, callback_data: "profile:last" }],
       [{ text: "＋ Change profile", callback_data: "profile:change" }]
@@ -67,20 +81,20 @@ async function askForProfile(env, chatId, db) {
   });
 }
 async function askForShow(env, chatId, profile) {
-  return reply(env, chatId, `✅ Profile selected: ${profile}\n\n🎞️ Now enter the show name:`);
+  return safeReply(env, chatId, `✅ Profile selected: ${profile}\n\n🎞️ Now enter the show name:`);
 }
 async function finishShow(env, db, chatId, showName, profile) {
   const show = showName.trim().slice(0, 180);
-  if (!show) return reply(env, chatId, "Please send a valid show name.");
+  if (!show) return safeReply(env, chatId, "Please send a valid show name.");
   const device = await getSelected(db, chatId);
   if (!device) {
     await clearSession(db, chatId);
-    return reply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
+    return safeReply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
   }
   await db.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, ?, ?, ?)")
     .bind(device.id, "SERIAL", profile + "\n" + show, now()).run();
   await clearSession(db, chatId);
-  return reply(env, chatId, `📺 Sent to ${device.name}\n🎬 App: JioHotstar\n👤 Profile: ${profile}\n▶️ Show: ${show}`);
+  return safeReply(env, chatId, `📺 Sent to ${device.name}\n🎬 App: JioHotstar\n👤 Profile: ${profile}\n▶️ Show: ${show}`);
 }
 async function handleMessage(env, msg) {
   const chatId = String(msg.chat?.id || "");
@@ -91,10 +105,10 @@ async function handleMessage(env, msg) {
   const command = rawCommand.split("@")[0].toLowerCase();
   if (command === "/cancel") {
     await clearSession(env.DB, chatId);
-    return reply(env, chatId, "Cancelled. Send /show whenever you're ready.");
+    return safeReply(env, chatId, "Cancelled. Send /show whenever you're ready.");
   }
   if (command === "/start" || command === "/help") {
-    await telegram(env, "setMyCommands", { commands: [
+    await safeTelegram(env, "setMyCommands", { commands: [
       { command: "show", description: "Choose app, profile and show" },
       { command: "devices", description: "View paired Fire TVs" },
       { command: "select", description: "Select a Fire TV device" },
@@ -105,7 +119,7 @@ async function handleMessage(env, msg) {
       { command: "home", description: "Go to Fire TV home" },
       { command: "cancel", description: "Cancel current selection" }
     ] });
-    return reply(env, chatId,
+    return safeReply(env, chatId,
       "📺 NAVVORA TV ACCESS\n\nControl your Fire TV from Telegram.\n\n🎬 /show — choose app, profile and show\n📱 /devices — view paired TVs\n🔀 /select DEVICE_ID — switch TV\n⏸ /pause  ▶️ /resume  ⏹ /stop\n🏠 /home  ℹ️ /status\n\nCurrently supported: Fire TV Stick + JioHotstar.");
   }
   if (command === "/show") {
@@ -114,11 +128,11 @@ async function handleMessage(env, msg) {
   }
   if (command === "/connect") {
     const code = (args[0] || "").toUpperCase();
-    if (!/^\d{6}$/.test(code)) return reply(env, chatId, "Usage: /connect CODE\nGenerate a fresh code in the TV Access app.");
+    if (!/^\d{6}$/.test(code)) return safeReply(env, chatId, "Usage: /connect CODE\nGenerate a fresh code in the TV Access app.");
     const codeHash = await sha(code);
     const pending = await env.DB.prepare("SELECT * FROM pairing_codes WHERE code_hash = ? AND consumed = 0 AND expires_at > ?")
       .bind(codeHash, now()).first();
-    if (!pending) return reply(env, chatId, "That pairing code is invalid or expired. Generate a new one on your Fire TV.");
+    if (!pending) return safeReply(env, chatId, "That pairing code is invalid or expired. Generate a new one on your Fire TV.");
     const deviceId = pending.device_id;
     await env.DB.batch([
       env.DB.prepare("INSERT INTO devices (id, chat_id, name, token_hash, created_at, last_seen, active) VALUES (?, ?, ?, ?, ?, ?, 1)")
@@ -127,44 +141,48 @@ async function handleMessage(env, msg) {
       env.DB.prepare("INSERT INTO user_preferences (chat_id, selected_device_id) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET selected_device_id = excluded.selected_device_id")
         .bind(chatId, deviceId)
     ]);
-    return reply(env, chatId, `✅ Connected: ${pending.device_name}\nDevice ID: ${deviceId}\nUse /devices to manage your TVs.`);
+    return safeReply(env, chatId, `✅ Connected: ${pending.device_name}\nDevice ID: ${deviceId}\nUse /devices to manage your TVs.`);
   }
   if (command === "/devices") {
     const { results } = await env.DB.prepare("SELECT id, name, last_seen FROM devices WHERE chat_id = ? AND active = 1 ORDER BY created_at")
       .bind(chatId).all();
-    if (!results.length) return reply(env, chatId, "No Fire TVs paired yet. Open TV Access on your Fire TV and send /connect CODE.");
+    if (!results.length) return safeReply(env, chatId, "No Fire TVs paired yet. Open TV Access on your Fire TV and send /connect CODE.");
     const selected = await getSelected(env.DB, chatId);
-    const lines = results.map(d => `${d.id === selected?.id ? "👉 " : ""}${d.name} — ${d.id} — ${d.last_seen && now() - d.last_seen < 120 ? "online" : "not recently seen"}`);
-    return reply(env, chatId, "📺 YOUR FIRE TVs\n\n" + lines.join("\n") + "\n\nSelect one with /select DEVICE_ID");
+    const lines = results.map(d => `${d.id === selected?.id ? "👉 " : ""}${d.name} — ${d.id} — ${d.last_seen && now() - d.last_seen < 180 ? "online" : "not recently seen"}`);
+    return safeReply(env, chatId, "📺 YOUR FIRE TVs\n\n" + lines.join("\n") + "\n\nSelect one with /select DEVICE_ID");
   }
   if (command === "/select") {
     const id = args[0] || "";
     const d = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND chat_id = ? AND active = 1").bind(id, chatId).first();
-    if (!d) return reply(env, chatId, "Device not found. Use /devices.");
+    if (!d) return safeReply(env, chatId, "Device not found. Use /devices.");
     await env.DB.prepare("INSERT INTO user_preferences (chat_id, selected_device_id) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET selected_device_id = excluded.selected_device_id")
       .bind(chatId, id).run();
-    return reply(env, chatId, "✅ Selected device " + id);
+    return safeReply(env, chatId, "✅ Selected device " + id);
   }
   if (command === "/disconnect") {
     const id = args[0] || (await getSelected(env.DB, chatId))?.id;
-    if (!id) return reply(env, chatId, "No paired device found.");
+    if (!id) return safeReply(env, chatId, "No paired device found.");
     await env.DB.prepare("UPDATE devices SET active = 0 WHERE id = ? AND chat_id = ?").bind(id, chatId).run();
     await env.DB.prepare("DELETE FROM command_queue WHERE device_id = ?").bind(id).run();
-    return reply(env, chatId, "Device disconnected: " + id);
+    return safeReply(env, chatId, "Device disconnected: " + id);
   }
   const actions = { "/pause": "PAUSE", "/resume": "RESUME", "/stop": "STOP", "/home": "HOME", "/status": "STATUS" };
   if (actions[command]) {
     const device = await getSelected(env.DB, chatId);
-    if (!device) return reply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
+    if (!device) return safeReply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
     await env.DB.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, ?, ?, ?)")
       .bind(device.id, actions[command], "", now()).run();
-    return reply(env, chatId, `📺 Sent ${actions[command]} to ${device.name}.`);
+    return safeReply(env, chatId, `📺 Sent ${actions[command]} to ${device.name}.`);
   }
   if (!text.startsWith("/")) {
     const session = await env.DB.prepare("SELECT * FROM bot_sessions WHERE chat_id = ?").bind(chatId).first();
+    if (session && session.updated_at < now() - 600) {
+      await clearSession(env.DB, chatId);
+      return safeReply(env, chatId, "Previous /show selection expired. Send /show to start again.");
+    }
     if (session?.step === "await_profile_name") {
       const profile = text.slice(0, 48);
-      if (!profile) return reply(env, chatId, "Please enter a valid profile name.");
+      if (!profile) return safeReply(env, chatId, "Please enter a valid profile name.");
       await env.DB.prepare("INSERT INTO bot_user_settings (chat_id, last_profile) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET last_profile=excluded.last_profile")
         .bind(chatId, profile).run();
       await setSession(env.DB, chatId, "await_show", "jiohotstar", profile);
@@ -172,13 +190,13 @@ async function handleMessage(env, msg) {
     }
     if (session?.step === "await_show") return finishShow(env, env.DB, chatId, text, session.profile || "J");
   }
-  return reply(env, chatId, "Unknown command. Send /help.");
+  return safeReply(env, chatId, "Unknown command. Send /help.");
 }
 async function handleCallback(env, query) {
   const chatId = String(query.message?.chat?.id || "");
   if (!chatId || query.message?.chat?.type !== "private" || String(query.from?.id || "") !== chatId) return;
   const data = String(query.data || "");
-  await telegram(env, "answerCallbackQuery", { callback_query_id: query.id });
+  await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id });
   if (data === "app:jiohotstar") {
     const last = await getLastProfile(env.DB, chatId);
     await setSession(env.DB, chatId, "await_profile_choice", "jiohotstar", last);
@@ -191,7 +209,7 @@ async function handleCallback(env, query) {
   }
   if (data === "profile:change") {
     await setSession(env.DB, chatId, "await_profile_name", "jiohotstar", "");
-    return reply(env, chatId, "✏️ Enter your JioHotstar profile name:");
+    return safeReply(env, chatId, "✏️ Enter your JioHotstar profile name:");
   }
 }
 async function route(request, env) {
@@ -207,22 +225,30 @@ async function route(request, env) {
     return json({ ok: true });
   }
   if (request.method === "POST" && url.pathname === "/device/pair/start") {
+    const currentNow = now();
+    await env.DB.prepare("DELETE FROM pairing_codes WHERE expires_at <= ? OR consumed = 1").bind(currentNow).run();
+    const pendingCount = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM pairing_codes WHERE consumed = 0 AND expires_at > ?")
+      .bind(currentNow).first();
+    if ((pendingCount?.cnt || 0) >= 200) {
+      return json({ error: "Too many active pairing requests. Try again shortly." }, 429);
+    }
     const body = await request.json().catch(() => ({}));
     const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
     const deviceId = randomHex(6).toUpperCase();
     const deviceToken = randomHex(32);
     await env.DB.prepare("INSERT INTO pairing_codes (code_hash, device_id, token_hash, device_name, expires_at) VALUES (?, ?, ?, ?, ?)")
-      .bind(await sha(code), deviceId, await sha(deviceToken), String(body.name || "Fire TV").slice(0, 48), now() + 300).run();
+      .bind(await sha(code), deviceId, await sha(deviceToken), String(body.name || "Fire TV").slice(0, 48), currentNow + 300).run();
     return json({ code, deviceId, deviceToken, expiresIn: 300 });
   }
   if (url.pathname.startsWith("/device/")) {
     const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
     if (!token) return json({ error: "unauthorized" }, 401);
     const tokenHash = await sha(token);
-    const device = await env.DB.prepare("SELECT id, chat_id FROM devices WHERE token_hash = ? AND active = 1").bind(tokenHash).first();
+    const currentNow = now();
+    const device = await env.DB.prepare("SELECT id, chat_id, last_seen FROM devices WHERE token_hash = ? AND active = 1").bind(tokenHash).first();
     if (!device) {
       const pending = await env.DB.prepare("SELECT device_id FROM pairing_codes WHERE token_hash = ? AND consumed = 0 AND expires_at > ?")
-        .bind(tokenHash, now()).first();
+        .bind(tokenHash, currentNow).first();
       if (!pending) return json({ error: "unauthorized" }, 401);
       if (url.pathname === "/device/pair/status") {
         const linked = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND active = 1").bind(pending.device_id).first();
@@ -232,8 +258,13 @@ async function route(request, env) {
     }
     if (url.pathname === "/device/pair/status" && request.method === "GET") return json({ paired: true, deviceId: device.id });
     if (url.pathname === "/device/commands" && request.method === "GET") {
-      const { results } = await env.DB.prepare("SELECT id, action, argument FROM command_queue WHERE device_id = ? AND delivered_at IS NULL ORDER BY id LIMIT 10").bind(device.id).all();
-      await env.DB.prepare("UPDATE devices SET last_seen = ? WHERE id = ?").bind(now(), device.id).run();
+      const cutoff = currentNow - 300;
+      const { results } = await env.DB.prepare("SELECT id, action, argument FROM command_queue WHERE device_id = ? AND delivered_at IS NULL AND created_at >= ? ORDER BY id LIMIT 10")
+        .bind(device.id, cutoff).all();
+      if (!device.last_seen || currentNow - device.last_seen >= 60) {
+        await env.DB.prepare("UPDATE devices SET last_seen = ? WHERE id = ? AND (last_seen IS NULL OR last_seen < ?)")
+          .bind(currentNow, device.id, currentNow - 55).run();
+      }
       return json({ commands: results });
     }
     if (url.pathname === "/device/commands/ack" && request.method === "POST") {
@@ -241,8 +272,11 @@ async function route(request, env) {
       const ids = Array.isArray(body.ids) ? body.ids.filter(x => Number.isInteger(x) && x > 0).slice(0, 10) : [];
       if (ids.length) {
         const placeholders = ids.map(() => "?").join(",");
-        await env.DB.prepare("UPDATE command_queue SET delivered_at = ? WHERE device_id = ? AND id IN (" + placeholders + ") AND delivered_at IS NULL").bind(now(), device.id, ...ids).run();
+        await env.DB.prepare("UPDATE command_queue SET delivered_at = ? WHERE device_id = ? AND id IN (" + placeholders + ") AND delivered_at IS NULL")
+          .bind(currentNow, device.id, ...ids).run();
       }
+      await env.DB.prepare("DELETE FROM command_queue WHERE device_id = ? AND ((delivered_at IS NOT NULL AND delivered_at < ?) OR (delivered_at IS NULL AND created_at < ?))")
+        .bind(device.id, currentNow - 86400, currentNow - 86400).run();
       return json({ ok: true });
     }
     if (url.pathname === "/device/reply" && request.method === "POST") {

@@ -29,6 +29,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 public class HotstarAccessibilityService extends AccessibilityService {
     private static final String TAG = "TVAccess.A11y";
     static final String ACTION_COMMAND = "com.navvora.tvaccess.COMMAND";
+    static final String ACTION_GATEWAY_REPLY = "com.navvora.tvaccess.GATEWAY_REPLY";
 
     private static final long POLL_INTERVAL_MS = 700L;
     private static final long STEP_TIMEOUT_MS = 22_000L;
@@ -307,6 +308,7 @@ public class HotstarAccessibilityService extends AccessibilityService {
         if (now - phaseStartedAtMs > STEP_TIMEOUT_MS) {
             lastError = "Timed out in phase " + phase + " while navigating to " + title;
             Log.w(TAG, lastError);
+            sendGatewayReply("⚠️ Navigation timed out while opening \"" + title + "\" (profile " + selectedProfile + ").");
             cancelPendingNavigation();
             return;
         }
@@ -371,11 +373,24 @@ public class HotstarAccessibilityService extends AccessibilityService {
             nextActionAtMs = now + 3_000L;
             return;
         }
-        if (findNodeById(root, id("menu_item_container")) != null
-                && findNodeById(root, id("tv_who_is_watching")) == null) {
-            Log.i(TAG, "Profile prompt not shown; Home already active");
+        boolean hasWhoIsWatching = findNodeById(root, id("tv_who_is_watching")) != null;
+        if (!hasWhoIsWatching && (findNodeById(root, id("menu_item_container")) != null
+                || findNodeById(root, id("fragment_player")) != null
+                || findNodeById(root, id("player_view")) != null
+                || findNodeById(root, id("primary_action")) != null)) {
+            Log.i(TAG, "Profile prompt not shown; jumping directly to Search for " + title);
             setPhase(PHASE_OPEN_SEARCH);
         }
+    }
+
+    private void sendGatewayReply(String message) {
+        if (message == null || message.trim().isEmpty()) {
+            return;
+        }
+        Intent reply = new Intent(ACTION_GATEWAY_REPLY);
+        reply.setPackage(getPackageName());
+        reply.putExtra("message", message);
+        sendBroadcast(reply);
     }
 
     private void handleWaitHome(AccessibilityNodeInfo root, long now) {
@@ -397,7 +412,8 @@ public class HotstarAccessibilityService extends AccessibilityService {
     private boolean trySelectProfile(AccessibilityNodeInfo root) {
         AccessibilityNodeInfo profileLabel = findNodeByIdAndText(
                 root, id("profile_name"), selectedProfile, true);
-        if (profileLabel == null) {
+        if (profileLabel == null && (findNodeById(root, id("tv_who_is_watching")) != null
+                || findNodeById(root, id("profile_name")) != null)) {
             profileLabel = findNodeByText(root, selectedProfile, true);
         }
         if (profileLabel == null || !profileLabel.isVisibleToUser()) {

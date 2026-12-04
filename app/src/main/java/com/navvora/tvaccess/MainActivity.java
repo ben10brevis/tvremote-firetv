@@ -10,6 +10,7 @@ import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -125,8 +126,18 @@ public class MainActivity extends Activity {
         Button b = new Button(this); b.setText(label); b.setAllCaps(false);
         b.setTextSize(15); b.setTypeface(Typeface.DEFAULT,Typeface.BOLD); b.setTextColor(white);
         b.setPadding(dp(12),dp(8),dp(12),dp(8));
-        b.setBackground(round(primary?new int[]{0xff147fe8,0xff7139d9}:new int[]{0xdd263657,0xdd182541},
-                primary?0xff72d9ff:0x665e83bd,18));
+        GradientDrawable focused = round(
+                primary ? new int[]{0xff2899ff, 0xff8b52ff} : new int[]{0xff334873, 0xff223358},
+                0xffffffff, 18);
+        focused.setStroke(dp(2), 0xff80e5ff);
+        GradientDrawable normal = round(
+                primary ? new int[]{0xff147fe8, 0xff7139d9} : new int[]{0xdd263657, 0xdd182541},
+                primary ? 0xff72d9ff : 0x665e83bd, 18);
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[]{android.R.attr.state_focused}, focused);
+        bg.addState(new int[]{android.R.attr.state_pressed}, focused);
+        bg.addState(new int[]{}, normal);
+        b.setBackground(bg);
         return b;
     }
     private TextView text(String value,float size,int color,boolean bold) {
@@ -150,7 +161,17 @@ public class MainActivity extends Activity {
     }
 
     private void showAdbHelp() {
-        String command = "adb shell settings put secure enabled_accessibility_services com.navvora.tvaccess/.HotstarAccessibilityService\nadb shell settings put secure accessibility_enabled 1";
+        String target = getPackageName() + "/.HotstarAccessibilityService";
+        String existing = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        String combined;
+        if (existing != null && !existing.trim().isEmpty()) {
+            combined = AppConfig.containsServiceComponent(existing, getPackageName(), HotstarAccessibilityService.class.getName())
+                    ? existing.trim()
+                    : existing.trim() + ":" + target;
+        } else {
+            combined = target;
+        }
+        String command = "adb shell settings put secure enabled_accessibility_services " + combined + "\nadb shell settings put secure accessibility_enabled 1";
         new AlertDialog.Builder(this)
             .setTitle("Enable with ADB")
             .setMessage("Some Fire TV models hide the Accessibility toggle. Android does not let an app grant this permission to itself.\n\nConnect your PC to the Fire TV with ADB, then run:\n\n" + command)
@@ -174,7 +195,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     pairCode.setText(code);
                     state.setText("Pairing code • valid for 5 minutes");
-                    diagnostics.setText("On your phone, open @firetvremotebot and send: /connect "+code+"\\nKeep this screen open until connected.");
+                    diagnostics.setText("On your phone, open @firetvremotebot and send: /connect "+code+"\nKeep this screen open until connected.");
                     pairButton.setText("Generate new pairing code");pairButton.setEnabled(true);
                     checkPairing();
                 });
@@ -188,6 +209,18 @@ public class MainActivity extends Activity {
         io.execute(() -> {
             try {
                 JSONObject r=GatewayClient.request(this,"/device/pair/status","GET",null);
+                if(r.optInt("httpStatus")==401) {
+                    DeviceStore.clear(this);
+                    checking=false;
+                    runOnUiThread(() -> {
+                        pairCode.setText("");
+                        state.setText("Pairing code expired");
+                        diagnostics.setText("Generate a new pairing code to connect your Fire TV.");
+                        pairButton.setText("Connect Telegram account");
+                        pairButton.setEnabled(true);
+                    });
+                    return;
+                }
                 if(r.optBoolean("paired")) {
                     DeviceStore.markPaired(this,true);
                     runOnUiThread(() -> {
@@ -213,7 +246,10 @@ public class MainActivity extends Activity {
         state.setText(DeviceStore.isPaired(this)?"Your Fire TV is linked":"Ready to connect your Fire TV");
         if(DeviceStore.isPaired(this)&&!TelegramService.isServiceRunning())startForegroundService(new Intent(this,TelegramService.class));
         if(!DeviceStore.isPaired(this)&&!DeviceStore.getToken(this).isEmpty())checkPairing();
-        if(pairButton!=null&&DeviceStore.isPaired(this)){pairButton.setText("Connected");pairButton.setEnabled(false);}
+        if(pairButton!=null){
+            if(DeviceStore.isPaired(this)){pairButton.setText("Connected");pairButton.setEnabled(false);}
+            else{pairButton.setText(DeviceStore.getToken(this).isEmpty()?"Connect Telegram account":"Generate new pairing code");pairButton.setEnabled(true);}
+        }
     }
     @Override protected void onResume(){super.onResume();if(state!=null)refreshStatus();}
     @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);io.shutdownNow();super.onDestroy();}
