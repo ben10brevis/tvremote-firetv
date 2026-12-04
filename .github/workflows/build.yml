@@ -24,9 +24,13 @@ jobs:
         run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Run unit tests and build debug APK
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: tv-access-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7

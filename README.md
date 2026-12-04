@@ -1,40 +1,52 @@
-# TV Access (prototype)
+# TV Access
 
-A separate Android companion app for Fire OS 7 / Android 9. It does not modify or replace CleanYourTV.
+A separate Android companion app for Fire OS 7 / Android 9 (`minSdk 28`, `targetSdk 28`). It does not modify or replace CleanYourTV (`com.gathin.tvhome/.HomeKeyService`).
 
-## What is included
-- Android app module (`minSdk 28`, target SDK 28) for Fire OS 7 / Android 9.
-- Foreground Telegram Bot API long-poll listener (HTTPS only).
+## Features
+- Foreground Telegram Bot API long-poll listener (`TelegramService`, HTTPS only).
 - Strict numeric Telegram chat-ID allowlist.
-- Accessibility companion service for best-effort JioHotstar UI navigation.
-- Boot receiver to restart the listener after reboot.
-- Commands: `/start`, `/help`, `/serial [name]`, `/pause`, `/resume`, `/stop`, `/home`, `/status`.
+- Accessibility companion service (`HotstarAccessibilityService`) for best-effort JioHotstar (`in.startv.hotstar`) navigation and playback control.
+- Boot receiver (`BootReceiver`) to restart `TelegramService` on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`.
+- Commands: `/start`, `/help`, `/serial`, `/serial <name>`, `/pause`, `/resume`, `/stop`, `/home`, `/status`.
+- Default show: `Intiki Deepam Illalu`; JioHotstar profile: `J`.
+- Live in-app and `/status` diagnostics showing whether `onServiceConnected()` actually bound the Accessibility Service (not just whether Secure Settings lists it).
 
-Default show: `Intiki Deepam Illalu`; profile target: exact profile label `J`.
+## Preconfigured Build via GitHub Actions Secrets
+Configure these repository secrets in GitHub (**Settings > Secrets and variables > Actions**):
+- `TELEGRAM_BOT_TOKEN`: Your bot token from `@BotFather`.
+- `TELEGRAM_CHAT_ID`: Your numeric Telegram chat ID.
 
-## Important limitations
-This is an initial prototype, not a tested release. JioHotstar's UI is not a stable automation API. The profile/search/playback flow uses visible text and can need tuning against screenshots from the actual Fire TV. `/pause` and `/resume` currently use visible accessibility labels and may not work on every player version. `/status` reports agent readiness, not verified playback state. The app cannot guarantee the exact episode resumes.
+`.github/workflows/build.yml` injects both secrets into `BuildConfig` at build time without printing them in logs or hardcoding them in source code. Keep the repository private if you upload preconfigured APK artifacts.
 
-The default package string `in.startv.hotstar` is configurable in the app. If JioHotstar is installed under another package name on this Fire TV, update it before use.
+For local preconfigured builds without committing secrets:
+```sh
+TELEGRAM_BOT_TOKEN="..." TELEGRAM_CHAT_ID="..." ./gradlew assembleDebug
+```
 
-## Build
-Use Android Studio with JDK 17 and Android SDK 34, or run `./gradlew assembleDebug`.
+## Build & Verify
+```sh
+./gradlew testDebugUnitTest assembleDebug
+```
 
-## Setup
-1. Create a Telegram bot with @BotFather; keep its token secret.
-2. Obtain your numeric Telegram chat ID from a trusted bot/getUpdates flow; enter it in the app.
-3. Install the APK, enter the token and chat ID, save/start.
-4. Enable **TV Access** in Fire TV Accessibility settings.
-5. Keep the TV online. Allow background activity and disable battery optimization for TV Access if Fire OS exposes those controls.
-6. Test `/status`, then `/home`, then `/serial` while someone is present to observe the UI.
-
-Never expose ADB port 5555 publicly. Telegram bot token is stored in app preferences in this prototype; use a dedicated bot and revoke its token if compromised.
-
-### Find your numeric chat ID
-1. Open your new bot in Telegram and press **Start** / send `/start`.
-2. On a trusted device, open this URL after replacing `<TOKEN>` with the bot token:
-   `https://api.telegram.org/bot<TOKEN>/getUpdates`
-3. Find `message.chat.id` in the returned JSON. Do not share this URL or its response publicly; the URL contains your bot token.
-4. Enter that numeric ID in TV Access. Then save/start the listener.
-
-The build workflow in `.github/workflows/build.yml` can build the APK on GitHub Actions and upload it as an artifact. This environment could not download Gradle because outbound network access to `services.gradle.org` was unavailable, so no APK has been compiled or device-tested here.
+### Install & Enable on Fire TV (preserving `com.gathin.tvhome/.HomeKeyService`)
+1. Install the APK:
+   ```sh
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+2. Enable both `HomeKeyService` and `HotstarAccessibilityService` (toggle clear + set so Android 9 rebinds cleanly after `install -r`):
+   ```sh
+   adb shell "settings put secure enabled_accessibility_services ''"
+   adb shell "settings put secure accessibility_enabled 0"
+   adb shell "sleep 1"
+   adb shell "settings put secure enabled_accessibility_services 'com.gathin.tvhome/.HomeKeyService:com.navvora.tvaccess/.HotstarAccessibilityService'"
+   adb shell "settings put secure accessibility_enabled 1"
+   ```
+3. Verify both services are bound:
+   ```sh
+   adb shell dumpsys accessibility
+   adb shell "logcat -d -s TVAccess.A11y TVAccess.Telegram"
+   ```
+4. Launch the app to verify live diagnostics show `CONNECTED`:
+   ```sh
+   adb shell am start -n com.navvora.tvaccess/.MainActivity
+   ```
