@@ -59,6 +59,7 @@ public class HotstarAccessibilityService extends AccessibilityService {
     private boolean profileClicked = false;
     private boolean searchTextEntered = false;
     private boolean historyClicked = false;
+    private boolean youtubeMode = false;
     private BroadcastReceiver receiver;
     private long lastEventLogElapsedMs = 0L;
 
@@ -154,6 +155,8 @@ public class HotstarAccessibilityService extends AccessibilityService {
                 try {
                     if ("SERIAL".equals(action)) {
                         startSerial(arg);
+                    } else if ("YOUTUBE".equals(action)) {
+                        startYouTube(arg);
                     } else if ("HOME".equals(action)) {
                         handleHomeCommand();
                     } else if ("PAUSE".equals(action)) {
@@ -262,6 +265,7 @@ public class HotstarAccessibilityService extends AccessibilityService {
 
     private void startSerial(String requestedTitle) {
         cancelPendingNavigation();
+        youtubeMode = false;
         String request = requestedTitle == null ? "" : requestedTitle.trim();
         if (request.contains("\n")) {
             String[] parts = request.split("\\n", 2);
@@ -300,6 +304,123 @@ public class HotstarAccessibilityService extends AccessibilityService {
         }
     }
 
+
+    private void startYouTube(String requestedTitle) {
+        cancelPendingNavigation();
+        youtubeMode = true;
+        title = requestedTitle == null ? "" : requestedTitle.trim();
+        if (title.isEmpty()) {
+            sendGatewayReply("⚠️ Please send a YouTube video title and try again.");
+            cancelPendingNavigation();
+            return;
+        }
+        targetPackage = "com.amazon.firetv.youtube";
+        lastError = "";
+        try {
+            PackageManager pm = getPackageManager();
+            pm.getPackageInfo(targetPackage, 0);
+            Intent launch = pm.getLaunchIntentForPackage(targetPackage);
+            if (launch == null) launch = pm.getLeanbackLaunchIntentForPackage(targetPackage);
+            if (launch == null) {
+                sendGatewayReply("⚠️ Could not open YouTube. Check that the official YouTube app is installed.");
+                cancelPendingNavigation();
+                return;
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(launch);
+            Log.i(TAG, "Launched YouTube for query=" + title);
+            setPhase(PHASE_WAIT_LAUNCH);
+            nextActionAtMs = SystemClock.elapsedRealtime() + 1800L;
+            handler.postDelayed(pollTask, 1800L);
+        } catch (PackageManager.NameNotFoundException e) {
+            sendGatewayReply("⚠️ YouTube app not found on this Fire TV. Install the official YouTube app and try again.");
+            cancelPendingNavigation();
+        } catch (RuntimeException e) {
+            lastError = "Failed to launch YouTube: " + e.getMessage();
+            sendGatewayReply("⚠️ Could not launch YouTube: " + e.getMessage());
+            cancelPendingNavigation();
+        }
+    }
+
+    private void handleYouTubeStep(AccessibilityNodeInfo root, long now) {
+        switch (phase) {
+            case PHASE_WAIT_LAUNCH:
+            case PHASE_OPEN_SEARCH: {
+                AccessibilityNodeInfo edit = findEdit(root);
+                if (edit != null) {
+                    setPhase(PHASE_ENTER_SEARCH);
+                    return;
+                }
+                AccessibilityNodeInfo search = findNodeByText(root, "Search", false);
+                if (search != null && clickOrTap(search, "YouTube Search")) {
+                    setPhase(PHASE_OPEN_SEARCH);
+                    nextActionAtMs = now + 1400L;
+                    return;
+                }
+                if (now - phaseStartedAtMs > 6500L) {
+                    sendGatewayReply("⚠️ Could not find YouTube Search. Please check the YouTube app screen and try again.");
+                    cancelPendingNavigation();
+                    return;
+                }
+                nextActionAtMs = now + 900L;
+                return;
+            }
+            case PHASE_ENTER_SEARCH: {
+                AccessibilityNodeInfo edit = findEdit(root);
+                if (edit == null) {
+                    setPhase(PHASE_OPEN_SEARCH);
+                    nextActionAtMs = now + 700L;
+                    return;
+                }
+                edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                Bundle b = new Bundle();
+                b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, title);
+                boolean setOk = edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+                if (setOk) {
+                    long t = SystemClock.uptimeMillis();
+                    dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0));
+                    dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0));
+                    Log.i(TAG, "Submitted YouTube search query=" + title);
+                    setPhase(PHASE_SELECT_RESULT);
+                    nextActionAtMs = now + 2600L;
+                } else {
+                    sendGatewayReply("⚠️ Could not enter the YouTube search text. Please try again.");
+                    cancelPendingNavigation();
+                }
+                return;
+            }
+            case PHASE_SELECT_RESULT: {
+                AccessibilityNodeInfo match = findNonEditableText(root, title);
+                if (match != null && clickOrTap(match, "YouTube result " + title)) {
+                    Log.i(TAG, "Selected YouTube result matching " + title);
+                    sendGatewayReply("▶️ Selected a YouTube result for: " + title);
+                    cancelPendingNavigation();
+                    return;
+                }
+                if (now - phaseStartedAtMs > 10000L) {
+                    sendGatewayReply("⚠️ No matching YouTube result found for: " + title + "\nTry a more specific video title.");
+                    cancelPendingNavigation();
+                    return;
+                }
+                nextActionAtMs = now + 1000L;
+                return;
+            }
+            default:
+                cancelPendingNavigation();
+        }
+    }
+
+    private AccessibilityNodeInfo findNonEditableText(AccessibilityNodeInfo node, String expected) {
+        if (node == null) return null;
+        if (!node.isEditable() && (textMatches(node.getText(), expected, false)
+                || textMatches(node.getContentDescription(), expected, false))) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findNonEditableText(node.getChild(i), expected);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
     private void stepSerialFlow() {
         if (phase == PHASE_IDLE) {
             return;
@@ -333,6 +454,10 @@ public class HotstarAccessibilityService extends AccessibilityService {
     }
 
     private void runPhaseStep(AccessibilityNodeInfo root, long now) {
+        if (youtubeMode) {
+            handleYouTubeStep(root, now);
+            return;
+        }
         switch (phase) {
             case PHASE_WAIT_LAUNCH:
                 handleWaitLaunch(root, now);
