@@ -126,6 +126,9 @@ async function route(request, env) {
       }
       return json({ error: "pairing_pending" }, 409);
     }
+    if (url.pathname === "/device/pair/status" && request.method === "GET") {
+      return json({ paired: true, deviceId: device.id });
+    }
     if (url.pathname === "/device/commands" && request.method === "GET") {
       const { results } = await env.DB.prepare("SELECT id, action, argument FROM command_queue WHERE device_id = ? AND delivered_at IS NULL ORDER BY id LIMIT 10")
         .bind(device.id).all();
