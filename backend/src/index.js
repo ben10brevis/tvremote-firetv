@@ -114,7 +114,7 @@ async function handleMessage(env, msg) {
   }
   if (command === "/connect") {
     const code = (args[0] || "").toUpperCase();
-    if (!/^\\d{6}$/.test(code)) return reply(env, chatId, "Usage: /connect CODE\nGenerate a fresh code in the TV Access app.");
+    if (!/^\d{6}$/.test(code)) return reply(env, chatId, "Usage: /connect CODE\nGenerate a fresh code in the TV Access app.");
     const codeHash = await sha(code);
     const pending = await env.DB.prepare("SELECT * FROM pairing_codes WHERE code_hash = ? AND consumed = 0 AND expires_at > ?")
       .bind(codeHash, now()).first();
