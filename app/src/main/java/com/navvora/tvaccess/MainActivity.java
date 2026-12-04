@@ -14,6 +14,10 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
+import android.content.ClipboardManager;
+import android.content.ClipData;
+import android.app.AlertDialog;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import org.json.JSONObject;
@@ -53,21 +57,21 @@ public class MainActivity extends Activity {
         LinearLayout brand = new LinearLayout(this);
         brand.setGravity(Gravity.CENTER_VERTICAL);
         brand.setPadding(0,0,0,dp(20));
-        TextView logo = new TextView(this);
-        logo.setText("N"); logo.setTextSize(34); logo.setTypeface(Typeface.DEFAULT_BOLD);
-        logo.setTextColor(0xff62d9ff); logo.setGravity(Gravity.CENTER);
-        logo.setBackground(round(new int[]{0xff31106f,0xff063c74}, 0xff8b5cff, 100));
-        brand.addView(logo, new LinearLayout.LayoutParams(dp(62),dp(62)));
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.tv_access_logo);
+        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        logo.setBackground(round(new int[]{0xff07152b,0xff07152b}, 0xff36bfff, 18));
+        brand.addView(logo, new LinearLayout.LayoutParams(dp(68),dp(68)));
         LinearLayout names = new LinearLayout(this); names.setOrientation(LinearLayout.VERTICAL);
         names.setPadding(dp(14),0,0,0);
-        TextView title = text("NAVVORA",25,white,true);
-        TextView subtitle = text("TV ACCESS  •  LIQUID GLASS",11,0xff91a9d5,true);
+        TextView title = text("TV ACCESS",25,white,true);
+        TextView subtitle = text("FIRE TV COMPANION",11,0xff91a9d5,true);
         names.addView(title); names.addView(subtitle); brand.addView(names);
         root.addView(brand);
 
         LinearLayout hero = card();
         TextView welcome = text("Your TV. Your control.",23,white,true);
-        TextView desc = text("Control your Fire TV Stick from anywhere using the shared Telegram bot.",14,muted,false);
+        TextView desc = text("Pair your Fire TV with a six-digit code, then control it from Telegram on your phone.",14,muted,false);
         desc.setPadding(0,dp(8),0,dp(4));
         hero.addView(welcome); hero.addView(desc);
         TextView chip = text("✦  JioHotstar automation  •  Fire TV",12,0xffb9a2ff,true);
@@ -88,15 +92,14 @@ public class MainActivity extends Activity {
         root.addView(pairButton, gapParams(0,0,0,10));
         pairButton.setOnClickListener(v -> createPairing());
 
-        Button bot = actionButton("Open  @firetvremotebot", false);
-        root.addView(bot, gapParams(0,0,0,10));
-        bot.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/firetvremotebot"))));
-
-        TextView setup = text("FIRE TV SETUP",12,0xff8da9df,true);
+                TextView setup = text("FIRE TV SETUP",12,0xff8da9df,true);
         setup.setPadding(dp(4),dp(14),0,dp(9)); root.addView(setup);
-        Button access = actionButton("Enable Accessibility service", false);
+        Button access = actionButton("Open Fire TV Accessibility settings", false);
         root.addView(access,gapParams(0,0,0,10));
-        access.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        access.setOnClickListener(v -> openAccessibilitySettings());
+        Button adbHelp = actionButton("Alternative setup (ADB)", false);
+        root.addView(adbHelp,gapParams(0,0,0,10));
+        adbHelp.setOnClickListener(v -> showAdbHelp());
         Button settings = actionButton("App & battery settings", false);
         root.addView(settings,gapParams(0,0,0,10));
         settings.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))));
@@ -136,6 +139,29 @@ public class MainActivity extends Activity {
     }
     private int dp(int v){return (int)(v*getResources().getDisplayMetrics().density+0.5f);}
 
+
+    private void openAccessibilitySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (RuntimeException first) {
+            try { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+            catch (RuntimeException second) { showAdbHelp(); }
+        }
+    }
+
+    private void showAdbHelp() {
+        String command = "adb shell settings put secure enabled_accessibility_services com.navvora.tvaccess/.HotstarAccessibilityService\nadb shell settings put secure accessibility_enabled 1";
+        new AlertDialog.Builder(this)
+            .setTitle("Enable with ADB")
+            .setMessage("Some Fire TV models hide the Accessibility toggle. Android does not let an app grant this permission to itself.\n\nConnect your PC to the Fire TV with ADB, then run:\n\n" + command)
+            .setPositiveButton("Copy command", (d,w) -> {
+                ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("TV Access ADB command",command));
+                diagnostics.setText("ADB command copied. Run it from your PC terminal while connected to the Fire TV.");
+            })
+            .setNegativeButton("Close",null).show();
+    }
+
     private void createPairing() {
         pairButton.setEnabled(false); pairCode.setText("");
         state.setText("Creating your secure link…");
@@ -148,9 +174,8 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     pairCode.setText(code);
                     state.setText("Pairing code • valid for 5 minutes");
-                    diagnostics.setText("Send /connect "+code+" to @firetvremotebot. Keep this screen open until connected.");
+                    diagnostics.setText("On your phone, open @firetvremotebot and send: /connect "+code+"\\nKeep this screen open until connected.");
                     pairButton.setText("Generate new pairing code");pairButton.setEnabled(true);
-                    startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://t.me/firetvremotebot")));
                     checkPairing();
                 });
             } catch(Exception e) {
