@@ -1,43 +1,19 @@
 plugins { id 'com.android.application' }
-
-def resolveConfigValue = { String envKey, String propKey ->
-    def envVal = System.getenv(envKey)
-    if (envVal != null && !envVal.trim().isEmpty()) {
-        return envVal.trim()
-    }
-    def propVal = project.findProperty(propKey)
-    if (propVal != null && !propVal.toString().trim().isEmpty()) {
-        return propVal.toString().trim()
-    }
-    return ""
-}
-
-def escapeBuildConfig = { String value ->
-    return value.replace("\\", "\\\\").replace("\"", "\\\"")
-}
-
-def telegramBotToken = escapeBuildConfig(resolveConfigValue("TELEGRAM_BOT_TOKEN", "telegramBotToken"))
-def telegramChatId = escapeBuildConfig(resolveConfigValue("TELEGRAM_CHAT_ID", "telegramChatId"))
-
+def gatewayBaseUrl = (System.getenv("GATEWAY_BASE_URL") ?: project.findProperty("gatewayBaseUrl") ?: "").toString().trim()
+def escapedGatewayUrl = gatewayBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 android {
-    namespace 'com.navvora.tvaccess'
-    compileSdk 34
-    defaultConfig {
-        applicationId 'com.navvora.tvaccess'
-        minSdk 28
-        targetSdk 28
-        versionCode 2
-        versionName '1.0.1'
-        buildConfigField "String", "DEFAULT_TELEGRAM_BOT_TOKEN", "\"${telegramBotToken}\""
-        buildConfigField "String", "DEFAULT_TELEGRAM_CHAT_ID", "\"${telegramChatId}\""
-        buildConfigField "String", "DEFAULT_HOTSTAR_PACKAGE", "\"in.startv.hotstar\""
-    }
-    buildFeatures {
-        buildConfig true
-    }
-    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+ namespace 'com.navvora.tvaccess'
+ compileSdk 34
+ defaultConfig {
+  applicationId 'com.navvora.tvaccess'
+  minSdk 28
+  targetSdk 28
+  versionCode 3
+  versionName '1.1.0'
+  buildConfigField "String", "GATEWAY_BASE_URL", '"' + escapedGatewayUrl + '"'
+  buildConfigField "String", "DEFAULT_HOTSTAR_PACKAGE", '"in.startv.hotstar"'
+ }
+ buildFeatures { buildConfig true }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
-
-dependencies {
-    testImplementation 'junit:junit:4.13.2'
-}
+dependencies { testImplementation 'junit:junit:4.13.2' }
