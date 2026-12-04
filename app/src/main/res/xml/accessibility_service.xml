@@ -4,4 +4,4 @@
     android:notificationTimeout="300"
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
-    android:description="Allows TV Access to navigate JioHotstar when you send a Telegram command." />
+    android:description="@string/accessibility_service_description" />
