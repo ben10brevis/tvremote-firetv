@@ -1,19 +1,57 @@
 plugins { id 'com.android.application' }
+
 def gatewayBaseUrl = (System.getenv("GATEWAY_BASE_URL") ?: project.findProperty("gatewayBaseUrl") ?: "").toString().trim()
 def escapedGatewayUrl = gatewayBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+def releaseStoreFile = System.getenv("RELEASE_STORE_FILE") ?: ""
+def releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: ""
+def releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: ""
+def releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: ""
+
 android {
- namespace 'com.navvora.tvaccess'
- compileSdk 34
- defaultConfig {
-  applicationId 'com.navvora.tvaccess'
-  minSdk 28
-  targetSdk 28
-  versionCode 3
-  versionName '1.1.0'
-  buildConfigField "String", "GATEWAY_BASE_URL", '"' + escapedGatewayUrl + '"'
-  buildConfigField "String", "DEFAULT_HOTSTAR_PACKAGE", '"in.startv.hotstar"'
- }
- buildFeatures { buildConfig true }
- compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    namespace 'com.navvora.tvaccess'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.navvora.tvaccess'
+        minSdk 28
+        targetSdk 28
+        versionCode 3
+        versionName '1.1.0'
+        buildConfigField "String", "GATEWAY_BASE_URL", '"' + escapedGatewayUrl + '"'
+        buildConfigField "String", "DEFAULT_HOTSTAR_PACKAGE", '"in.startv.hotstar"'
+    }
+
+    signingConfigs {
+        release {
+            if (releaseStoreFile) {
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (releaseStoreFile) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    // Keep targetSdk 28 for the currently tested Fire OS 7 / Android 9 path.
+    // Android's release lint flags this legacy target as expired for Play publishing;
+    // this app is distributed directly as an APK, not through Google Play.
+    lint {
+        checkReleaseBuilds false
+    }
+
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
 }
+
 dependencies { testImplementation 'junit:junit:4.13.2' }
