@@ -115,7 +115,7 @@ async function route(request, env) {
     const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
     if (!token) return json({ error: "unauthorized" }, 401);
     const tokenHash = await sha(token);
-    const device = await env.DB.prepare("SELECT id FROM devices WHERE token_hash = ? AND active = 1").bind(tokenHash).first();
+    const device = await env.DB.prepare("SELECT id, chat_id FROM devices WHERE token_hash = ? AND active = 1").bind(tokenHash).first();
     if (!device) {
       const pending = await env.DB.prepare("SELECT device_id FROM pairing_codes WHERE token_hash = ? AND consumed = 0 AND expires_at > ?")
         .bind(tokenHash, now()).first();
@@ -132,9 +132,25 @@ async function route(request, env) {
     if (url.pathname === "/device/commands" && request.method === "GET") {
       const { results } = await env.DB.prepare("SELECT id, action, argument FROM command_queue WHERE device_id = ? AND delivered_at IS NULL ORDER BY id LIMIT 10")
         .bind(device.id).all();
-      if (results.length) await env.DB.batch(results.map(x => env.DB.prepare("UPDATE command_queue SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL").bind(now(), x.id)));
+
       await env.DB.prepare("UPDATE devices SET last_seen = ? WHERE id = ?").bind(now(), device.id).run();
       return json({ commands: results });
+    }
+    if (url.pathname === "/device/commands/ack" && request.method === "POST") {
+      const body = await request.json();
+      const ids = Array.isArray(body.ids) ? body.ids.filter(x => Number.isInteger(x) && x > 0).slice(0, 10) : [];
+      if (ids.length) {
+        const placeholders = ids.map(() => "?").join(",");
+        await env.DB.prepare("UPDATE command_queue SET delivered_at = ? WHERE device_id = ? AND id IN (" + placeholders + ") AND delivered_at IS NULL").bind(now(), device.id, ...ids).run();
+      }
+      return json({ ok: true });
+    }
+    if (url.pathname === "/device/reply" && request.method === "POST") {
+      const body = await request.json();
+      const message = String(body.message || "").slice(0, 3500);
+      if (!message) return json({ error: "message_required" }, 400);
+      await reply(env, device.chat_id, message);
+      return json({ ok: true });
     }
     if (url.pathname === "/device/heartbeat" && request.method === "POST") {
       await env.DB.prepare("UPDATE devices SET last_seen = ? WHERE id = ?").bind(now(), device.id).run();
