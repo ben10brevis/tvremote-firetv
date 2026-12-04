@@ -21,6 +21,7 @@ Install the release APK on your Fire TV Stick. If GitHub shows no release yet, t
 - 🔗 Pair a Fire TV with a six-digit one-time code
 - 📱 Manage multiple paired Fire TV devices from one Telegram account
 - 🎬 Start a JioHotstar show using `/show`
+- ▶️ Search and open YouTube videos using `/show`
 - 👤 Select and remember the JioHotstar profile
 - ⏯️ Send pause, resume, stop and home commands
 - 🔐 Per-device credentials protected with Android Keystore
@@ -41,8 +42,8 @@ Install the release APK on your Fire TV Stick. If GitHub shows no release yet, t
 
 1. In Telegram, send `/devices` and select your Fire TV if you have more than one.
 2. Send `/show`.
-3. Choose **JioHotstar**, then select your profile.
-4. Enter the show or serial name.
+3. Choose **JioHotstar** or **YouTube**.
+4. For JioHotstar, select your profile and enter the show or serial name. For YouTube, enter a video title or search phrase.
 5. Keep the TV Access service enabled while the TV performs the navigation.
 
 ### 3. Other bot commands
@@ -61,7 +62,7 @@ Install the release APK on your Fire TV Stick. If GitHub shows no release yet, t
 
 - **Tested:** Amazon Fire TV Stick
 - **Tested OS:** Fire OS 7.7.1.7 / Android 9
-- **Currently supported streaming app:** JioHotstar (`in.startv.hotstar`)
+- **Supported apps:** JioHotstar (`in.startv.hotstar`) and YouTube (`com.amazon.firetv.youtube`)
 - **Initial remembered profile:** `J` (changeable in Telegram)
 
 Other Fire TV models, Android TV devices, streaming apps and Fire OS versions are not yet verified. Playback navigation uses Android Accessibility and is best-effort; app UI changes, ads, dialogs or profile prompts can interrupt it.
