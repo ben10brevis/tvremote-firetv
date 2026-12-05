@@ -2,9 +2,9 @@ plugins { id 'com.android.application' }
 
 def gatewayBaseUrl = (System.getenv("GATEWAY_BASE_URL") ?: project.findProperty("gatewayBaseUrl") ?: "").toString().trim()
 def escapedGatewayUrl = gatewayBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
-def releaseStoreFile = System.getenv("RELEASE_STORE_FILE") ?: ""
+def releaseStoreFile = (System.getenv("RELEASE_STORE_FILE") ?: "").trim()
 def releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: ""
-def releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: ""
+def releaseKeyAlias = (System.getenv("RELEASE_KEY_ALIAS") ?: "").trim()
 def releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: ""
 
 android {
