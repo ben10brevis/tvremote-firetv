@@ -3,9 +3,9 @@ plugins { id 'com.android.application' }
 def gatewayBaseUrl = (System.getenv("GATEWAY_BASE_URL") ?: project.findProperty("gatewayBaseUrl") ?: "").toString().trim()
 def escapedGatewayUrl = gatewayBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 def releaseStoreFile = (System.getenv("RELEASE_STORE_FILE") ?: "").trim()
-def releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: ""
+def releaseStorePassword = (System.getenv("RELEASE_STORE_PASSWORD") ?: "").replaceAll(/[\r\n]/, "")
 def releaseKeyAlias = (System.getenv("RELEASE_KEY_ALIAS") ?: "").trim()
-def releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: ""
+def releaseKeyPassword = (System.getenv("RELEASE_KEY_PASSWORD") ?: "").replaceAll(/[\r\n]/, "")
 
 android {
     namespace 'com.navvora.tvaccess'

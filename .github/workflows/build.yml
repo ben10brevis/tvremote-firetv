@@ -64,11 +64,21 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
         run: |
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | grep -v '^-----' | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/tv-access-release.p12"
+          if ! printf '%s\n' "$RELEASE_KEYSTORE_BASE64" | grep -v '^-----' | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/tv-access-release.p12" 2>/dev/null; then
+            echo "::error::RELEASE_KEYSTORE_BASE64 could not be Base64-decoded. Re-encode your .p12/.jks file without extra text."
+            exit 1
+          fi
           test -s "$RUNNER_TEMP/tv-access-release.p12" || { echo "::error::Decoded release keystore is empty."; exit 1; }
-          if ! keytool -list -keystore "$RUNNER_TEMP/tv-access-release.p12" -storepass:env RELEASE_STORE_PASSWORD -alias "$RELEASE_KEY_ALIAS" >/dev/null 2>&1; then
-            echo "::error::Release keystore check failed. Verify RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_ALIAS."
-            keytool -list -keystore "$RUNNER_TEMP/tv-access-release.p12" -storepass:env RELEASE_STORE_PASSWORD -alias "$RELEASE_KEY_ALIAS" || true
+          CLEAN_PASS=$(printf '%s' "$RELEASE_STORE_PASSWORD" | tr -d '\r\n')
+          CLEAN_ALIAS=$(printf '%s' "$RELEASE_KEY_ALIAS" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          export CLEAN_PASS
+          if ! OUT_ALL=$(keytool -list -keystore "$RUNNER_TEMP/tv-access-release.p12" -storepass:env CLEAN_PASS 2>&1); then
+            ERR_LINE=$(printf '%s\n' "$OUT_ALL" | grep -iE 'keytool error|Exception' | head -n 1)
+            echo "::error::Keystore open failed (check RELEASE_KEYSTORE_BASE64 and RELEASE_STORE_PASSWORD): ${ERR_LINE:-unknown error}"
+            exit 1
+          fi
+          if ! OUT_ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/tv-access-release.p12" -storepass:env CLEAN_PASS -alias "$CLEAN_ALIAS" 2>&1); then
+            echo "::error::RELEASE_KEY_ALIAS was not found in the decoded keystore. Verify the exact alias name."
             exit 1
           fi
 
