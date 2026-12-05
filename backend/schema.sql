@@ -37,7 +37,9 @@ CREATE INDEX IF NOT EXISTS idx_queue_device ON command_queue(device_id, delivere
 
 CREATE TABLE IF NOT EXISTS bot_user_settings (
   chat_id TEXT PRIMARY KEY,
-  last_profile TEXT NOT NULL DEFAULT 'J'
+  last_profile TEXT NOT NULL DEFAULT 'J',
+  seek_seconds INTEGER NOT NULL DEFAULT 15,
+  last_app TEXT NOT NULL DEFAULT 'jiohotstar'
 );
 CREATE TABLE IF NOT EXISTS bot_sessions (
   chat_id TEXT PRIMARY KEY,

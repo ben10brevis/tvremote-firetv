@@ -165,6 +165,16 @@ public class HotstarAccessibilityService extends AccessibilityService {
                         handleResumeCommand();
                     } else if ("STOP".equals(action)) {
                         handleStopCommand();
+                    } else if ("SEEK_FORWARD".equals(action)) {
+                        handleSeekCommand(true, arg);
+                    } else if ("SEEK_BACKWARD".equals(action)) {
+                        handleSeekCommand(false, arg);
+                    } else if ("VOLUME_UP".equals(action)) {
+                        handleVolumeCommand(AudioManager.ADJUST_RAISE);
+                    } else if ("VOLUME_DOWN".equals(action)) {
+                        handleVolumeCommand(AudioManager.ADJUST_LOWER);
+                    } else if ("VOLUME_MUTE".equals(action)) {
+                        handleVolumeCommand(AudioManager.ADJUST_TOGGLE_MUTE);
                     }
                 } catch (RuntimeException e) {
                     lastError = "Command " + action + " failed: " + e.getMessage();
@@ -241,6 +251,62 @@ public class HotstarAccessibilityService extends AccessibilityService {
         am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
         Log.i(TAG, "Dispatched media key=" + keyCode);
         return true;
+    }
+
+    private void handleSeekCommand(boolean forward, String rawSeconds) {
+        int seconds = parseSeekSeconds(rawSeconds);
+        int[] counts = computeSeekKeyCounts(forward, seconds);
+        int ffCount = counts[0];
+        int rwCount = counts[1];
+        long delayMs = 0L;
+        for (int i = 0; i < ffCount; i++) {
+            final long offset = delayMs;
+            handler.postDelayed(() -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD), offset);
+            delayMs += 140L;
+        }
+        for (int i = 0; i < rwCount; i++) {
+            final long offset = delayMs;
+            handler.postDelayed(() -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_REWIND), offset);
+            delayMs += 140L;
+        }
+        Log.i(TAG, "Seek scheduled: forward=" + forward + " seconds=" + seconds + " ff=" + ffCount + " rw=" + rwCount);
+    }
+
+    static int parseSeekSeconds(String rawSeconds) {
+        if (rawSeconds == null || rawSeconds.trim().isEmpty()) {
+            return 15;
+        }
+        try {
+            int parsed = Integer.parseInt(rawSeconds.trim());
+            return parsed > 0 ? Math.min(parsed, 120) : 15;
+        } catch (NumberFormatException e) {
+            return 15;
+        }
+    }
+
+    /**
+     * JioHotstar advances +15s on KEYCODE_MEDIA_FAST_FORWARD and -5s on KEYCODE_MEDIA_REWIND.
+     */
+    static int[] computeSeekKeyCounts(boolean forward, int seconds) {
+        int safe = seconds > 0 ? seconds : 15;
+        if (forward) {
+            int rem = safe % 15;
+            int ff = safe / 15 + (rem > 0 ? 1 : 0);
+            int rw = rem == 0 ? 0 : Math.round((15 - rem) / 5.0f);
+            return new int[]{ff, rw};
+        }
+        int rw = Math.max(1, Math.round(safe / 5.0f));
+        return new int[]{0, rw};
+    }
+
+    private void handleVolumeCommand(int direction) {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            Log.w(TAG, "AudioManager unavailable for volume adjustment");
+            return;
+        }
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+        Log.i(TAG, "Adjusted STREAM_MUSIC volume direction=" + direction);
     }
 
     private void cancelPendingNavigation() {
@@ -377,9 +443,11 @@ public class HotstarAccessibilityService extends AccessibilityService {
                 b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, title);
                 boolean setOk = edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
                 if (setOk) {
-                    long t = SystemClock.uptimeMillis();
-                    dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0));
-                    dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0));
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+                    } else {
+                        clickAny(new String[]{"Search", "search"});
+                    }
                     Log.i(TAG, "Submitted YouTube search query=" + title);
                     setPhase(PHASE_SELECT_RESULT);
                     nextActionAtMs = now + 2600L;
@@ -393,7 +461,7 @@ public class HotstarAccessibilityService extends AccessibilityService {
                 AccessibilityNodeInfo match = findNonEditableText(root, title);
                 if (match != null && clickOrTap(match, "YouTube result " + title)) {
                     Log.i(TAG, "Selected YouTube result matching " + title);
-                    sendGatewayReply("▶️ Selected a YouTube result for: " + title);
+                    sendGatewayReply("▶️ Playing YouTube result for: " + title, true);
                     cancelPendingNavigation();
                     return;
                 }
@@ -429,7 +497,7 @@ public class HotstarAccessibilityService extends AccessibilityService {
         if (now - phaseStartedAtMs > STEP_TIMEOUT_MS) {
             lastError = "Timed out in phase " + phase + " while navigating to " + title;
             Log.w(TAG, lastError);
-            sendGatewayReply("⚠️ Navigation timed out while opening \"" + title + "\" (profile " + selectedProfile + ").");
+            sendGatewayReply("⚠️ Navigation timed out while opening \"" + title + "\" (profile " + selectedProfile + ").", false);
             cancelPendingNavigation();
             return;
         }
@@ -509,12 +577,17 @@ public class HotstarAccessibilityService extends AccessibilityService {
     }
 
     private void sendGatewayReply(String message) {
+        sendGatewayReply(message, false);
+    }
+
+    private void sendGatewayReply(String message, boolean showControls) {
         if (message == null || message.trim().isEmpty()) {
             return;
         }
         Intent reply = new Intent(ACTION_GATEWAY_REPLY);
         reply.setPackage(getPackageName());
         reply.putExtra("message", message);
+        reply.putExtra("showControls", showControls);
         sendBroadcast(reply);
     }
 
@@ -681,12 +754,14 @@ public class HotstarAccessibilityService extends AccessibilityService {
             String labelText = label == null || label.getText() == null ? "primary_action" : label.getText().toString();
             if (clickOrTap(primary, "primary_action (" + labelText + ")")) {
                 Log.i(TAG, "Playback started for " + title + " via " + labelText);
+                sendGatewayReply("▶️ Playing \"" + title + "\" (profile " + selectedProfile + ")", true);
                 cancelPendingNavigation();
                 return;
             }
         }
         if (clickAny(new String[]{"Resume", "Continue watching", "Watch now", "Play"})) {
             Log.i(TAG, "Playback started for " + title + " via text match");
+            sendGatewayReply("▶️ Playing \"" + title + "\" (profile " + selectedProfile + ")", true);
             cancelPendingNavigation();
         }
     }

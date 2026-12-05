@@ -19,8 +19,9 @@ public class TelegramService extends Service {
         replyReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
                 String msg = i == null ? null : i.getStringExtra("message");
+                boolean showControls = i != null && i.getBooleanExtra("showControls", false);
                 if (msg != null && !msg.trim().isEmpty()) {
-                    replyIo.execute(() -> sendReply(msg.trim()));
+                    replyIo.execute(() -> sendReply(msg.trim(), showControls));
                 }
             }
         };
@@ -68,7 +69,7 @@ public class TelegramService extends Service {
                         GatewayClient.request(this, "/device/commands/ack", "POST", new JSONObject().put("ids", ackIds));
                     }
                 }
-                Thread.sleep(4000L);
+                Thread.sleep(2500L);
             } catch (InterruptedException e) {
                 break;
             } catch (Exception e) {
@@ -103,8 +104,16 @@ public class TelegramService extends Service {
     }
 
     private void sendReply(String m) {
+        sendReply(m, false);
+    }
+
+    private void sendReply(String m, boolean showControls) {
         try {
-            GatewayClient.request(this, "/device/reply", "POST", new JSONObject().put("message", m));
+            JSONObject payload = new JSONObject().put("message", m);
+            if (showControls) {
+                payload.put("showControls", true);
+            }
+            GatewayClient.request(this, "/device/reply", "POST", payload);
         } catch (Exception e) {
             Log.w(TAG, "Device reply failed: " + e.getClass().getSimpleName());
         }

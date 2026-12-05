@@ -35,17 +35,61 @@ async function safeReply(env, chatId, text, extra = {}) {
 async function ensureBotTables(db) {
   if (tablesReady) return;
   await db.prepare(`CREATE TABLE IF NOT EXISTS bot_user_settings (
-    chat_id TEXT PRIMARY KEY, last_profile TEXT NOT NULL DEFAULT 'J'
+    chat_id TEXT PRIMARY KEY, last_profile TEXT NOT NULL DEFAULT 'J',
+    seek_seconds INTEGER NOT NULL DEFAULT 15, last_app TEXT NOT NULL DEFAULT 'jiohotstar'
   )`).run();
+  try {
+    await db.prepare("ALTER TABLE bot_user_settings ADD COLUMN seek_seconds INTEGER NOT NULL DEFAULT 15").run();
+  } catch (_) {}
+  try {
+    await db.prepare("ALTER TABLE bot_user_settings ADD COLUMN last_app TEXT NOT NULL DEFAULT 'jiohotstar'").run();
+  } catch (_) {}
   await db.prepare(`CREATE TABLE IF NOT EXISTS bot_sessions (
     chat_id TEXT PRIMARY KEY, step TEXT NOT NULL, selected_app TEXT NOT NULL DEFAULT 'jiohotstar',
     profile TEXT NOT NULL DEFAULT 'J', updated_at INTEGER NOT NULL
   )`).run();
   tablesReady = true;
 }
+async function getUserSettings(db, chatId) {
+  const row = await db.prepare("SELECT last_profile, seek_seconds, last_app FROM bot_user_settings WHERE chat_id = ?").bind(chatId).first();
+  const seek = [10, 15, 30].includes(Number(row?.seek_seconds)) ? Number(row.seek_seconds) : 15;
+  const lastApp = row?.last_app === "youtube" ? "youtube" : "jiohotstar";
+  return { lastProfile: row?.last_profile || "J", seekSeconds: seek, lastApp };
+}
 async function getLastProfile(db, chatId) {
-  const row = await db.prepare("SELECT last_profile FROM bot_user_settings WHERE chat_id = ?").bind(chatId).first();
-  return row?.last_profile || "J";
+  return (await getUserSettings(db, chatId)).lastProfile;
+}
+function buildRemoteKeyboard(seekSeconds) {
+  const s = [10, 15, 30].includes(Number(seekSeconds)) ? Number(seekSeconds) : 15;
+  const stepBtn = (sec) => ({ text: s === sec ? `✓ ${sec}s` : `${sec}s`, callback_data: `step:${sec}` });
+  return {
+    inline_keyboard: [
+      [
+        { text: `⏪ -${s}s`, callback_data: "ctrl:rew" },
+        { text: "⏸ Pause", callback_data: "ctrl:pause" },
+        { text: "▶️ Resume", callback_data: "ctrl:resume" },
+        { text: `+${s}s ⏩`, callback_data: "ctrl:ff" }
+      ],
+      [stepBtn(10), stepBtn(15), stepBtn(30)],
+      [
+        { text: "🔉 Vol -", callback_data: "ctrl:voldown" },
+        { text: "🔇 Mute", callback_data: "ctrl:mute" },
+        { text: "🔊 Vol +", callback_data: "ctrl:volup" }
+      ],
+      [
+        { text: "🎬 Another Show", callback_data: "ctrl:another" },
+        { text: "⏹ Stop", callback_data: "ctrl:stop" },
+        { text: "🏠 Home", callback_data: "ctrl:home" }
+      ]
+    ]
+  };
+}
+async function sendRemotePanel(env, db, chatId, deviceName, heading = "") {
+  const { seekSeconds } = await getUserSettings(db, chatId);
+  const title = heading || `🎛️ TV Remote · ${deviceName}`;
+  return safeReply(env, chatId, `${title}\nSeek step: ${seekSeconds}s (change anytime below)`, {
+    reply_markup: buildRemoteKeyboard(seekSeconds)
+  });
 }
 async function setSession(db, chatId, step, app = "jiohotstar", profile = "J") {
   await db.prepare(`INSERT INTO bot_sessions (chat_id, step, selected_app, profile, updated_at)
@@ -94,6 +138,9 @@ async function finishShow(env, db, chatId, showName, profile) {
     await clearSession(db, chatId);
     return safeReply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
   }
+  await db.prepare(`INSERT INTO bot_user_settings (chat_id, last_profile, seek_seconds, last_app) VALUES (?, ?, 15, 'jiohotstar')
+    ON CONFLICT(chat_id) DO UPDATE SET last_profile = excluded.last_profile, last_app = 'jiohotstar'`)
+    .bind(chatId, profile).run();
   await db.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, ?, ?, ?)")
     .bind(device.id, "SERIAL", profile + "\n" + show, now()).run();
   await clearSession(db, chatId);
@@ -107,6 +154,9 @@ async function finishYouTube(env, db, chatId, query) {
     await clearSession(db, chatId);
     return safeReply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
   }
+  await db.prepare(`INSERT INTO bot_user_settings (chat_id, last_profile, seek_seconds, last_app) VALUES (?, 'J', 15, 'youtube')
+    ON CONFLICT(chat_id) DO UPDATE SET last_app = 'youtube'`)
+    .bind(chatId).run();
   await db.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, ?, ?, ?)")
     .bind(device.id, "YOUTUBE", title, now()).run();
   await clearSession(db, chatId);
@@ -126,6 +176,7 @@ async function handleMessage(env, msg) {
   if (command === "/start" || command === "/help") {
     await safeTelegram(env, "setMyCommands", { commands: [
       { command: "show", description: "Choose app, profile and show" },
+      { command: "remote", description: "Open playback and sound controls" },
       { command: "devices", description: "View paired Fire TVs" },
       { command: "select", description: "Select a Fire TV device" },
       { command: "status", description: "Check TV connection" },
@@ -136,7 +187,12 @@ async function handleMessage(env, msg) {
       { command: "cancel", description: "Cancel current selection" }
     ] });
     return safeReply(env, chatId,
-      "📺 NAVVORA TV ACCESS\n\nControl your Fire TV from Telegram.\n\n🎬 /show — choose app, profile and show\n📱 /devices — view paired TVs\n🔀 /select DEVICE_ID — switch TV\n⏸ /pause  ▶️ /resume  ⏹ /stop\n🏠 /home  ℹ️ /status\n\nCurrently supported: Fire TV Stick + JioHotstar and YouTube.");
+      "📺 NAVVORA TV ACCESS\n\nControl your Fire TV from Telegram.\n\n🎬 /show — choose app, profile and show\n🎛️ /remote — open playback & sound controls\n📱 /devices — view paired TVs\n🔀 /select DEVICE_ID — switch TV\n⏸ /pause  ▶️ /resume  ⏹ /stop\n🏠 /home  ℹ️ /status\n\nCurrently supported: Fire TV Stick + JioHotstar and YouTube.");
+  }
+  if (command === "/remote") {
+    const device = await getSelected(env.DB, chatId);
+    if (!device) return safeReply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
+    return sendRemotePanel(env, env.DB, chatId, device.name);
   }
   if (command === "/show") {
     await setSession(env.DB, chatId, "await_app");
@@ -213,24 +269,84 @@ async function handleCallback(env, query) {
   const chatId = String(query.message?.chat?.id || "");
   if (!chatId || query.message?.chat?.type !== "private" || String(query.from?.id || "") !== chatId) return;
   const data = String(query.data || "");
-  await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id });
   if (data === "app:youtube") {
+    await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id });
     await setSession(env.DB, chatId, "await_youtube_query", "youtube", "");
     return safeReply(env, chatId, "▶️ Enter the YouTube video title or search phrase:");
   }
   if (data === "app:jiohotstar") {
+    await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id });
     const last = await getLastProfile(env.DB, chatId);
     await setSession(env.DB, chatId, "await_profile_choice", "jiohotstar", last);
     return askForProfile(env, chatId, env.DB);
   }
   if (data === "profile:last") {
+    await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id });
     const last = await getLastProfile(env.DB, chatId);
     await setSession(env.DB, chatId, "await_show", "jiohotstar", last);
     return askForShow(env, chatId, last);
   }
   if (data === "profile:change") {
+    await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id });
     await setSession(env.DB, chatId, "await_profile_name", "jiohotstar", "");
     return safeReply(env, chatId, "✏️ Enter your JioHotstar profile name:");
+  }
+  if (data.startsWith("step:")) {
+    const sec = Number(data.slice(5));
+    if (![10, 15, 30].includes(sec)) {
+      return safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id, text: "Unsupported seek step." });
+    }
+    await env.DB.prepare(`INSERT INTO bot_user_settings (chat_id, last_profile, seek_seconds) VALUES (?, 'J', ?)
+      ON CONFLICT(chat_id) DO UPDATE SET seek_seconds = excluded.seek_seconds`).bind(chatId, sec).run();
+    await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id, text: `Seek step set to ${sec}s` });
+    if (query.message?.message_id) {
+      await safeTelegram(env, "editMessageReplyMarkup", {
+        chat_id: chatId,
+        message_id: query.message.message_id,
+        reply_markup: buildRemoteKeyboard(sec)
+      });
+    }
+    return;
+  }
+  if (data.startsWith("ctrl:")) {
+    const ctrl = data.slice(5);
+    const device = await getSelected(env.DB, chatId);
+    if (!device) {
+      await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id, text: "No Fire TV paired." });
+      return safeReply(env, chatId, "No Fire TV selected. Pair one using /connect CODE.");
+    }
+    const { lastProfile, seekSeconds, lastApp } = await getUserSettings(env.DB, chatId);
+    if (ctrl === "another") {
+      await env.DB.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, 'STOP', '', ?)")
+        .bind(device.id, now()).run();
+      await safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id, text: "Stopping current playback..." });
+      if (lastApp === "youtube") {
+        await setSession(env.DB, chatId, "await_youtube_query", "youtube", "");
+        return safeReply(env, chatId, `⏹ Stopped current playback on ${device.name}.\n\n▶️ Enter the next YouTube video title or search phrase:`);
+      }
+      await setSession(env.DB, chatId, "await_show", "jiohotstar", lastProfile);
+      return safeReply(env, chatId, `⏹ Stopped current playback on ${device.name}.\n\n🎞️ Enter the next show name to play in JioHotstar (Profile: ${lastProfile}):`, {
+        reply_markup: { inline_keyboard: [[{ text: "＋ Change profile", callback_data: "profile:change" }]] }
+      });
+    }
+    const map = {
+      rew: ["SEEK_BACKWARD", String(seekSeconds), `⏪ Seeking -${seekSeconds}s`],
+      ff: ["SEEK_FORWARD", String(seekSeconds), `⏩ Seeking +${seekSeconds}s`],
+      pause: ["PAUSE", "", "⏸ Pausing playback"],
+      resume: ["RESUME", "", "▶️ Resuming playback"],
+      voldown: ["VOLUME_DOWN", "", "🔉 Volume down"],
+      mute: ["VOLUME_MUTE", "", "🔇 Toggling mute"],
+      volup: ["VOLUME_UP", "", "🔊 Volume up"],
+      stop: ["STOP", "", "⏹ Stopping playback"],
+      home: ["HOME", "", "🏠 Going to Fire TV Home"]
+    };
+    const entry = map[ctrl];
+    if (!entry) {
+      return safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id });
+    }
+    await env.DB.prepare("INSERT INTO command_queue (device_id, action, argument, created_at) VALUES (?, ?, ?, ?)")
+      .bind(device.id, entry[0], entry[1], now()).run();
+    return safeTelegram(env, "answerCallbackQuery", { callback_query_id: query.id, text: entry[2] });
   }
 }
 async function route(request, env) {
@@ -304,7 +420,13 @@ async function route(request, env) {
       const body = await request.json();
       const message = String(body.message || "").slice(0, 3500);
       if (!message) return json({ error: "message_required" }, 400);
-      await reply(env, device.chat_id, message);
+      const extra = {};
+      if (body.showControls === true) {
+        await ensureBotTables(env.DB);
+        const { seekSeconds } = await getUserSettings(env.DB, device.chat_id);
+        extra.reply_markup = buildRemoteKeyboard(seekSeconds);
+      }
+      await reply(env, device.chat_id, message, extra);
       return json({ ok: true });
     }
     if (url.pathname === "/device/heartbeat" && request.method === "POST") {
